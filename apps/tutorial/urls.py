@@ -100,6 +100,11 @@ urlpatterns = [
         views.MeetingAttendanceDeleteView.as_view(),
         name="meeting-attendance-delete",
     ),
+    path(
+        "meeting-records/",
+        views.ShowMeetingAttendanceResultsView.as_view(),
+        name="meeting-attendance-results",
+    ),
     path("engagement/submit/<session>", views.SubmitStudentEngagementView.as_view()),
     path("engagement_view/", views.ShowEngagementView.as_view()),
     path("engagement_view/<int:semester>/<cohort>/", views.ShowEngagementView.as_view()),

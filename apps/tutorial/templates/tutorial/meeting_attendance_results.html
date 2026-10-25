@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% load django_bootstrap5 %}
+{% load render_table from django_tables2 %}
+{% block title %}{{ block.super }} Meeting Attendance{% endblock title %}
+{% block css %}
+    {{ block.super }}
+    <style>
+        .vertical {
+            writing-mode: vertical-rl;
+            text-orientation: mixed;
+        }
+        .meeting-link {
+            cursor: pointer;
+        }
+        .meeting-link:hover,
+        .student-link:hover {
+            box-shadow: inset 0 0 4px 4px #48abe0;
+        }
+        .attendance-in-person {
+            background-color: #157347;
+        }
+        .attendance-online {
+            background-color: #20a36a;
+        }
+        .attendance-no-show {
+            background-color: #dc3545;
+        }
+        .student-link td:first-child {
+            cursor: pointer;
+        }
+        th.sticky-col,
+        td.sticky-col {
+            position: sticky;
+            left: 0;
+            background-color: white;
+            z-index: 1;
+        }
+    </style>
+{% endblock css %}
+{% block javascript %}
+    {{ block.super }}
+    {{ form.media }}
+    <script>
+        $(document).ready(function () {
+            $(document).on("click", ".meeting-link", function () {
+                window.location.href = $(this).data("url");
+            });
+            $(document).on("click", ".student", function () {
+                var id = $(this).children(":first").attr("id");
+                window.location.href = "/accounts/detail/" + id + "/#Meetings";
+            });
+        });
+    </script>
+{% endblock javascript %}
+{% block content %}
+    <h2>Meeting attendance</h2>
+    <form id="selectform" action="{{ request.path }}" method="post">
+        {% csrf_token %}
+        {% bootstrap_form form %}
+    </form>
+    {% if module %}
+        <div class="d-flex flex-wrap gap-2 mb-3" aria-label="Attendance status legend">
+            <span class="badge attendance-in-person">
+                <i class="bi bi-person-check-fill" aria-hidden="true"></i> In person
+            </span>
+            <span class="badge attendance-online">
+                <i class="bi bi-camera-video-fill" aria-hidden="true"></i> Online
+            </span>
+            <span class="badge attendance-no-show">
+                <i class="bi bi-person-x-fill" aria-hidden="true"></i> No show
+            </span>
+            <span><i class="bi bi-flag-fill text-danger" aria-hidden="true"></i> Flagged</span>
+        </div>
+        {% render_table attendance_results %}
+    {% endif %}
+{% endblock content %}

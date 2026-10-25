@@ -1,11 +1,17 @@
+# Python imports
+import csv
+from io import StringIO
+
 # Django imports
 from django import forms
 from django.contrib.admin import (
     RelatedOnlyFieldListFilter,
     SimpleListFilter,
     StackedInline,
+    action,
     register,
 )
+from django.http import StreamingHttpResponse
 
 # external imports
 from accounts.models import Account
@@ -201,6 +207,7 @@ class TutorialAdmin(ImportExportModelAdmin):
         "students__number",
     ]
     list_select_related = ("tutor", "cohort")
+    actions = ("export_minerva_groups",)
 
     form = TutorialAdminForm
     inlines = (TutorialAssignmentInline,)
@@ -212,6 +219,25 @@ class TutorialAdmin(ImportExportModelAdmin):
     def get_import_resource_class(self):
         """Set the import resource class."""
         return resources.TutorialsResource
+
+    @action(description="Export Minerva Groups")
+    def export_minerva_groups(self, request, queryset):
+        """Export selected tutorial groups in the Minerva group CSV format."""
+
+        def rows():
+            """Stream encoded CSV rows without retaining the full export in memory."""
+            csvfile = StringIO()
+            writer = csv.writer(csvfile)
+            for row in resources.minerva_tutorial_group_rows(queryset):
+                writer.writerow(row)
+                csvfile.seek(0)
+                yield csvfile.read()
+                csvfile.seek(0)
+                csvfile.truncate()
+
+        response = StreamingHttpResponse(rows(), content_type="text/csv")
+        response["Content-Disposition"] = 'attachment; filename="Tutorial Groups.csv"'
+        return response
 
 
 @register(SessionType)

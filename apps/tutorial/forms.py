@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Forms for the tutorial app."""
+
 # Python imports
 from itertools import chain
 
@@ -15,6 +16,7 @@ from django.utils.html import format_html
 # external imports
 from accounts.models import Account as Student
 from ajax_select.fields import AutoCompleteSelectField
+from minerva.models import Module
 from util.forms import ObfuscatedCharField
 from util.widgets import ObfuscatedTinyMCE
 
@@ -89,12 +91,19 @@ class AttendanceFormSet(forms.models.BaseModelFormSet):
 class EngagementEntryForm(forms.ModelForm):
     """Form class for recording engagement with the tutorial."""
 
+    student_name = forms.CharField(disabled=True, label="Student", required=False)
+
+    def __init__(self, *args, **kwargs):
+        """Display the student while allowing only the attendance score to be changed."""
+        super().__init__(*args, **kwargs)
+        if self.instance.student_id:
+            self.fields["student_name"].initial = self.instance.student.friendly_name
+
     class Meta:
         """Form metadata for Attendance model."""
 
         model = Attendance
-        exclude = ["type"]
-        widgets = {"session": HiddenInput, "student": ReadOnlySelect}
+        fields = ["score"]
 
 
 class MeetingAttendanceForm(forms.ModelForm):
@@ -103,6 +112,16 @@ class MeetingAttendanceForm(forms.ModelForm):
     class Meta:
         model = MeetingAttendance
         fields = ("status", "flag")
+
+
+class MeetingModuleSelectForm(forms.Form):
+    """Select a module that has at least one tutorial meeting."""
+
+    module = forms.ModelChoiceField(
+        required=False,
+        queryset=Module.objects.filter(meetings__isnull=False).distinct().order_by("code", "exam_code"),
+        widget=Select(attrs={"onChange": "this.form.submit();"}),
+    )
 
 
 class MeetingForm(forms.ModelForm):

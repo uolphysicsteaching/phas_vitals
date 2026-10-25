@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Functions to work with the Azure blob store with the data from Minerva."""
+
 # Python imports
 import logging
 import os

@@ -24,6 +24,7 @@ from util.backend import HMACAuthentication
 from phas_vitals.api import router
 
 # app imports
+from .access import module_role_scope_for_user, scoped_modules_for_user
 from .models import Module, Test, Test_Attempt, Test_Score
 
 logger = logging.getLogger("drf_authentication")
@@ -121,15 +122,7 @@ class TestScoreSerializer(serializers.ModelSerializer):
 
 def module_scope_for_user(user):
     """Return a Q object restricting modules to those a staff user is responsible for."""
-    return Q(module_leader=user) | Q(team_members=user) | Q(school__managers=user)
-
-
-def scoped_modules_for_user(user):
-    """Return modules visible to a staff API caller."""
-    qs = Module.objects.all()
-    if user.is_superuser:
-        return qs
-    return qs.filter(module_scope_for_user(user)).distinct()
+    return module_role_scope_for_user(user)
 
 
 class ScopedStaffReadOnlyModelViewSet(viewsets.ReadOnlyModelViewSet):

@@ -11,7 +11,6 @@ TUTORIAL_MARKS = [
     (0.0, "Unexplained\nAbsence", "red"),
     (1.0, "Present\nlimited engagement", "goldenrod"),
     (2.0, "Present\ngood engagement", "silver"),
-    (3.0, "Present\noutstanding\nengagement", "gold"),
 ]
 
 

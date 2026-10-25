@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-# Python imports
 """Import Export resources for tutorial app."""
 
 # external imports
@@ -19,6 +18,36 @@ from .models import (
     Tutorial,
     TutorialAssignment,
 )
+
+MINERVA_GROUP_HEADERS = ("Group Code", "Title", "Description", "Group Set", "Self Enroll")
+MINERVA_TUTORIAL_GROUP_SET = "first_gc_ultra_gc_group_gc_set"
+
+
+def minerva_tutorial_group_rows(queryset):
+    """Generate Minerva group CSV rows for tutorial groups.
+
+    Args:
+        queryset (QuerySet):
+            Selected tutorial groups to export.
+
+    Returns:
+        (iterator):
+            Rows containing the Minerva group import fields.
+
+    Examples:
+        >>> rows = list(minerva_tutorial_group_rows(Tutorial.objects.all()))
+        >>> rows[0] == MINERVA_GROUP_HEADERS
+        True
+    """
+    yield MINERVA_GROUP_HEADERS
+    for tutorial in queryset.select_related("tutor", "cohort"):
+        yield (
+            tutorial.code,
+            tutorial.code,
+            f"{tutorial.tutor.initials} tutor group {tutorial.cohort or ''}",
+            MINERVA_TUTORIAL_GROUP_SET,
+            "N",
+        )
 
 
 class StrippedM2MWidget(widgets.ManyToManyWidget):

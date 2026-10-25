@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Celery taks for the minerva app."""
+
 # Python imports
 import logging
 from collections import defaultdict

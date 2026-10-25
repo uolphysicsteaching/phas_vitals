@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Support various tutorial related views with django-tabvles2 subclasses."""
+
 # Django imports
 from django.utils.html import format_html
 

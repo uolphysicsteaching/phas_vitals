@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Celery tasks for the accounts app."""
+
 # Python imports
 import logging
 from pathlib import Path

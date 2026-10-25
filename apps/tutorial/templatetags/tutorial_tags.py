@@ -126,9 +126,9 @@ def score_display(score):
     """Build an entry for a score."""
     score_imgs = [
         {"src": "/static/admin/img/icon-yes.svg", "alt": "Authorised Absence"},
-        {"akt": "/static/admin/img/icon-no.svg", "alt": "Unauthorised Absence"},
-        {"alt:": "/static/img/bronze_start.svg", "alt": "Limited Engagement"},
-        {"alt:": "/static/img/silver_start.svg", "alt": "Good Engagement"},
+        {"src": "/static/admin/img/icon-no.svg", "alt": "Unauthorised Absence"},
+        {"alt:": "/static/img/silver_start.svg", "alt": "Limited Engagement"},
+        {"alt:": "/static/img/gold_start.svg", "alt": "Good Engagement"},
         {"alt:": "/static/img/gold_start.svg", "alt": "Outstanding Engagement"},
     ]
     if score is None or score == "":

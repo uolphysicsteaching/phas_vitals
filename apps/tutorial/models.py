@@ -1,5 +1,6 @@
 # Python imports
 """Models for tutorial app."""
+
 # Python imports
 import logging
 from datetime import timedelta
@@ -567,20 +568,53 @@ class Meeting(models.Model):
         """Return whether the student is enrolled on this meeting's module."""
         return student.module_enrollments.filter(module_id=self.module_id).exists()
 
-    def first_day(self, cohort):
-        """Return the first day of this meeting's due week for a cohort."""
+    @property
+    def scheduled_cohort(self):
+        """Return the academic year in which this module-level meeting occurs."""
+        if self.module.level is None:
+            return None
+        try:
+            cohort_name = self._shifted_cohort_name(self.module.year, self.module.level - 1)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        derived_cohort = Cohort.objects.filter(pk=cohort_name).first()
+        current_cohort = Cohort.objects.filter(pk=self._current_cohort_name()).first()
+        return current_cohort or derived_cohort
+
+    @staticmethod
+    def _current_cohort_name():
+        """Return the database identifier for the current academic year."""
+        today = tz.localdate()
+        start_year = today.year if today.month > 7 else today.year - 1
+        return f"{start_year}{(start_year + 1) % 100:02d}"
+
+    @staticmethod
+    def _shifted_cohort_name(cohort, years):
+        """Shift an academic cohort by whole years without treating its identifier as an integer."""
+        name = cohort.name.replace("/", "")
+        if len(name) != 6 or not name.isdigit():
+            raise ValueError(f"Cannot shift invalid cohort name {cohort.name!r}.")
+        start_year = int(name[:4]) + years
+        return f"{start_year}{(start_year + 1) % 100:02d}"
+
+    def first_day(self, cohort=None):
+        """Return the first day of this meeting's due week."""
+        if cohort is not None:
+            return self._first_day_for_cohort(cohort)
+
+        first_day = self._first_day_for_cohort(self.scheduled_cohort)
+        return first_day
+
+    def _first_day_for_cohort(self, cohort):
+        """Return the due-week start from a specific cohort's term dates."""
         try:
             return TermDate.reverse_semester(cohort, self.due_semester, self.due_week).date
-        except (AttributeError, ValueError):
+        except (AttributeError, ObjectDoesNotExist, TypeError, ValueError):
             return None
 
     def is_available_for(self, student, on_date=None):
         """Return whether this meeting's due week has started for the student."""
-        try:
-            cohort = student.tutorial_group_assignment.tutorial.cohort
-        except ObjectDoesNotExist:
-            return False
-        first_day = self.first_day(cohort) if cohort is not None else None
+        first_day = self.first_day()
         return first_day is not None and (on_date or tz.localdate()) >= first_day
 
     @property

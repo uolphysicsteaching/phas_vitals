@@ -14,7 +14,44 @@ from tablib import Dataset
 
 # app imports
 from .models import Tutorial, TutorialAssignment
-from .resources import TutorialAssignmentResource
+from .resources import (
+    MINERVA_GROUP_HEADERS,
+    MINERVA_TUTORIAL_GROUP_SET,
+    TutorialAssignmentResource,
+    minerva_tutorial_group_rows,
+)
+
+
+class TutorialGroupExportTests(TestCase):
+    """Test Minerva group rows generated for tutorial admin exports."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.cohort = Cohort.objects.create(name="202627")
+        cls.tutor = Account.objects.create_user(
+            username="group-export-tutor",
+            number=999903,
+            first_name="Greta",
+            last_name="Guide",
+            is_staff=True,
+        )
+        cls.tutorial = Tutorial.objects.create(code="TUT-A", tutor=cls.tutor, cohort=cls.cohort)
+
+    def test_selected_tutorial_is_rendered_as_a_minerva_group(self):
+        """Generate the required Minerva headers and values for a tutorial group."""
+        rows = list(minerva_tutorial_group_rows(Tutorial.objects.filter(pk=self.tutorial.pk)))
+
+        self.assertEqual(rows[0], MINERVA_GROUP_HEADERS)
+        self.assertEqual(
+            rows[1],
+            (
+                self.tutorial.code,
+                self.tutorial.code,
+                f"{self.tutor.initials} tutor group {self.cohort}",
+                MINERVA_TUTORIAL_GROUP_SET,
+                "N",
+            ),
+        )
 
 
 class TutorialAssignmentResourceTests(TestCase):

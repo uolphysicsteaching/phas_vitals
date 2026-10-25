@@ -23,13 +23,13 @@ _commit: spell isort black djhtml check
 	git push origin
 
 restart:
-	sudo systemctl restart gunicorn
-	sudo systemctl restart celery
-	sudo systemctl restart celery_beat
+	sudo systemctl restart phas_vitals
+	sudo systemctl restart phas_vitals_celery
+	sudo systemctl restart phas_vitals_celery_beat
 
 stop:
-	sudo systemctl stop gunicorn
-	sudo systemctl stop celery
-	sudo systemctl stop celery_beat
+	sudo systemctl stop phas_vitals
+	sudo systemctl stop phas_vitals_celery
+	sudo systemctl stop phas_vitals_celery_beat
 
 FORCE:

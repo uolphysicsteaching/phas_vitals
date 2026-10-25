@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Ensure dnb operations happen on post-migrate."""
+
 # Django imports
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType

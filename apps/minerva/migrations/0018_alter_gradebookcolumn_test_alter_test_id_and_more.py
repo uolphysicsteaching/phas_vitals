@@ -9,12 +9,10 @@ def drop_legacy_test_id_constraint(apps, schema_editor):
     """Drop the old unique constraint only on backends that support this SQL."""
     if schema_editor.connection.vendor != "postgresql":
         return
-    schema_editor.execute(
-        """
+    schema_editor.execute("""
         ALTER TABLE minerva_test
         DROP CONSTRAINT minerva_test_id_5083a75b_uniq CASCADE;
-        """
-    )
+        """)
 
 
 def noop_reverse(apps, schema_editor):

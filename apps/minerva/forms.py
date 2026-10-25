@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Forms for the minerva interacting application."""
+
 # Django imports
 from django import forms
 from django.db.models import Count, Q
@@ -13,10 +14,23 @@ from util.forms import get_mime
 
 # app imports
 from . import lookups  # NoQA force early import of lookups
+from .access import scoped_modules_for_user
 from .models import GradebookColumn, Module, Test, Test_Score, TestCategory
 
 
-class TestImportForm(forms.Form):
+class ScopedModuleFormMixin:
+    """Limit a module field to modules available to the supplied user."""
+
+    def __init__(self, *args, user=None, **kwargs):
+        """Initialise the form and scope its module choices when a user is supplied."""
+        super().__init__(*args, **kwargs)
+        if user is not None:
+            self.fields["module"].queryset = self.fields["module"].queryset.filter(
+                pk__in=scoped_modules_for_user(user)
+            )
+
+
+class TestImportForm(ScopedModuleFormMixin, forms.Form):
     """Form used to select a module and upload file for importing Full Gradbooks from Minerva."""
 
     module = forms.ModelChoiceField(queryset=Module.objects.all())
@@ -52,7 +66,7 @@ class TestImportForm(forms.Form):
         return get_mime(content)
 
 
-class TestHistoryImportForm(forms.Form):
+class TestHistoryImportForm(ScopedModuleFormMixin, forms.Form):
     """Form that is for uploading the Gradebook History Log."""
 
     module = forms.ModelChoiceField(
@@ -95,7 +109,7 @@ HAS_SUBMODS = Q(sub_mods_count__gt=0)
 HAS_TESTS = Q(tests_count__gt=0)
 
 
-class ModuleSelectForm(forms.Form):
+class ModuleSelectForm(ScopedModuleFormMixin, forms.Form):
     """Form that selects a module and immediately updates."""
 
     module = forms.ModelChoiceField(
@@ -167,7 +181,7 @@ class ModuleSelectPlusForm(forms.Form):
                 pass
 
 
-class ModuleSelectPlotForm(forms.Form):
+class ModuleSelectPlotForm(ScopedModuleFormMixin, forms.Form):
     """Form that selects a module and view type and then updates."""
 
     module = forms.ModelChoiceField(
@@ -236,7 +250,7 @@ class GradebookColumnChangeListForm(forms.ModelForm):
     which tests to display.  This form replaces the ``test`` field with a plain
     :class:`~django.forms.ModelChoiceField` whose queryset is limited to tests that
     belong to the same module as the current :class:`GradebookColumn` instance, and
-    pre-selects the current value.
+    preselects the current value.
 
     Attributes:
         test (ModelChoiceField): Override of the ``ChainedForeignKey`` field that uses a

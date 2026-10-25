@@ -7,9 +7,11 @@ import logging
 from django.contrib import admin, messages
 from django.contrib.flatpages.admin import FlatPageAdmin
 from django.contrib.flatpages.models import FlatPage
+from django.db import transaction
 from django.db.models import F, Prefetch, Q
 from django.http import HttpResponse
 from django.urls import reverse
+from django.utils import timezone as tz
 
 # external imports
 import pandas as pd
@@ -644,6 +646,7 @@ class StatusCodeAdmin(ImportExportModelAdmin):
 class ModuleEnrollmentAdmin(ImportExportModelAdmin):
     """Admin interface for ModuleEnrollment objects."""
 
+    actions = ("pass_all_vitals",)
     list_display = ("module", "student", "status", "locked")
     list_editable = ("status", "locked")
     list_filter = (ModuleListFilter(), StudentListFilter, "status", "locked")
@@ -652,11 +655,34 @@ class ModuleEnrollmentAdmin(ImportExportModelAdmin):
         "module__code",
         "student__last_name",
         "student__first_name",
+        "student__number",
         "student__username",
         "status__code",
         "status__explanation",
     ]
     list_select_related = ("module", "student", "status")
+
+    @admin.action(description="Pass and lock all VITALs for selected enrolments")
+    def pass_all_vitals(self, request, queryset):
+        """Pass and lock every VITAL belonging to each selected enrolment's module.
+
+        Args:
+            request: The HTTP request object.
+            queryset: The selected module enrolments.
+        """
+        now = tz.now()
+        result_count = 0
+        enrolments = queryset.select_related("student", "module").prefetch_related("module__VITALS")
+
+        with transaction.atomic():
+            for enrolment in enrolments:
+                result_count += enrolment.pass_all_vitals(locked_by=request.user, date_passed=now)
+
+        self.message_user(
+            request,
+            f"Passed and locked {result_count} VITAL result(s) for {len(enrolments)} module enrolment(s).",
+            messages.SUCCESS,
+        )
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Main site views."""
+
 # Python imports
 import logging
 import sys

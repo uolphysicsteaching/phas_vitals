@@ -68,11 +68,15 @@
     </div>
     <div class="col-sm-12">
         <div class="row text-sm-center fs-2" style="background-color: {{ user.activity_colour }}; display: block; width:100%; color: {{ user.activity_colour|comp_colour }};">
-            <span>{{ user.friendly_name }} ({{ user.SID }})</span>
+            {% if can_email_student %}
+                <a href="mailto:{{ user.email }}">{{ user.friendly_name }} ({{ user.SID }})</a>
+            {% else %}
+                <span>{{ user.friendly_name }} ({{ user.SID }})</span>
+            {% endif %}
         </div>
         <div class="row fs-3">
             <div class="col-sm-4"><span>Tutor:</span></div>
-            <div class="col-sm-8"><span><a href="mailto:{{ user.apt.email }}">{{ user.apt.formal_name }}</a></span></div>
+            <div class="col-sm-8"><span><a href="mailto:{{ tutor.email }}">{{ tutor.formal_name }}</a></span></div>
         </div>
         <div class="row fs-3">
             <div class="col-sm-4"><span>Degree Programme:</span></div>

@@ -45,6 +45,7 @@ from util.views import (
 )
 
 # app imports
+from .access import autocomplete_modules_for_user, scoped_modules_for_user
 from .forms import (
     ModuleSelectForm,
     ModuleSelectPlotForm,
@@ -94,7 +95,17 @@ def set_name(name):
 
 
 # Create your views here.
-class ImportTestsView(IsSuperuserViewMixin, FormView):
+class ScopedModuleFormViewMixin:
+    """Pass the requesting user to module-selecting forms."""
+
+    def get_form_kwargs(self):
+        """Return form keyword arguments including the requesting user."""
+        kwargs = super().get_form_kwargs()
+        kwargs["user"] = self.request.user
+        return kwargs
+
+
+class ImportTestsView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Handles uploading the full Gtradebook."""
 
     template_name = "minerva/import_tests.html"
@@ -243,7 +254,7 @@ class StreamingImportTestsView(ImportTestsView):
                     yield f"<tr class='tb-warning'><td>Row {e}</td></tr>"
 
 
-class ImportTestHistoryView(IsSuperuserViewMixin, FormView):
+class ImportTestHistoryView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Handles uploading the Gradebook Hisotry Files."""
 
     template_name = "minerva/import_history.html"
@@ -716,7 +727,7 @@ class ShowTestResults(RedirectView):
         return StudentSummaryView
 
 
-class GenerateModuleMarksheetView(IsStaffViewMixin, FormView):
+class GenerateModuleMarksheetView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
     """Handles creating a module marksheet from the database."""
 
     template_name = "minerva/generate_marksheet.html"
@@ -729,7 +740,7 @@ class GenerateModuleMarksheetView(IsStaffViewMixin, FormView):
         return module.generate_marksheet()
 
 
-class CompleteModuleMarksheetView(IsStaffViewMixin, FormView):
+class CompleteModuleMarksheetView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
     """Handles adding VITQALs marks to a module markshgeet."""
 
     template_name = "minerva/complete_marksheet.html"
@@ -754,7 +765,7 @@ class CompleteModuleMarksheetView(IsStaffViewMixin, FormView):
         return spreadsheet.respond()
 
 
-class StudentPerformanceSpreadsheetView(IsSuperuserViewMixin, FormView):
+class StudentPerformanceSpreadsheetView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Make a pandas dataframe of student performance and stream it to the user."""
 
     template_name = "minerva/generate_performance_spreadheet.html"
@@ -823,6 +834,12 @@ class TestDetailView(IsStudentViewixin, DetailView):
     model = Test
     context_object_name = "test"
 
+    def get_queryset(self):
+        """Return tests visible to the current staff member or student."""
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            return Test.objects.filter(module__in=scoped_modules_for_user(self.request.user))
+        return Test.objects.filter(module__student_enrollments__student=self.request.user).distinct()
+
     def get_context_data(self, **kwargs):
         """Get plots as extra context data."""
         context = super().get_context_data(**kwargs)
@@ -870,7 +887,7 @@ class ModuleAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Module.objects.none()
 
-        qs = Module.objects.all()
+        qs = autocomplete_modules_for_user(self.request.user)
 
         if self.q:
             qs = qs.filter(Q(name__icontains=self.q) | Q(code__icontains=self.q))
@@ -887,7 +904,7 @@ class TestAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Test.objects.none()
 
-        qs = Test.objects.all()
+        qs = Test.objects.filter(module__in=autocomplete_modules_for_user(self.request.user))
 
         if self.q:
             qs = qs.filter(Q(name__icontains=self.q) | Q(description__icontains=self.q))
@@ -895,7 +912,7 @@ class TestAutocomplete(autocomplete.Select2QuerySetView):
         return qs.order_by("module__code", "release_date")
 
 
-class TestResultsBarChartView(IsStaffViewMixin, FormView):
+class TestResultsBarChartView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
     """Most of the machinery to show a table of student test results."""
 
     form_class = ModuleSelectPlotForm

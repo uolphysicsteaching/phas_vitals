@@ -8,6 +8,7 @@ from io import StringIO
 from django.apps import apps
 from django.contrib import messages
 from django.contrib.admin import (
+    RelatedOnlyFieldListFilter,
     SimpleListFilter,
     action,
     register,
@@ -128,7 +129,11 @@ class CohortListFilter(SimpleListFilter):
         if self.value() is None:
             return queryset
         if "modules" in fields:
-            return queryset.annotate(year=F("modules__year__name")).filter(year=self.value()).distinct()
+            return (
+                queryset.annotate(module_cohort_name=F("modules__year__name"))
+                .filter(module_cohort_name=self.value())
+                .distinct()
+            )
         return queryset
 
 
@@ -346,6 +351,7 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
     list_filter = (
         "groups",
         CohortListFilter,
+        ("module_enrollments__module", RelatedOnlyFieldListFilter),
         "programme",
         "year",
         "is_staff",
@@ -365,7 +371,7 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
         "number",
     )
     list_select_related = ("year", "programme", "section")
-    actions = ["rebuild_vitals", "export_roster", "export_groups"]
+    actions = ["rebuild_vitals", "export_roster", "export_lab_groups", "export_tutorial_groups"]
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -414,9 +420,8 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
 
         return response
 
-    @action(description="Export Minerva Groups")
-    def export_groups(self, request, queryset):
-        """Action to export a Minerva groups csv file."""
+    def _export_minerva_groups(self, queryset, group_expression, group_set_expression, filename):
+        """Build a Minerva group-membership CSV response."""
 
         def rows(queryset):
             """Generate CSV rows for streaming response."""
@@ -434,20 +439,43 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
             csvwriter.writerow(["Group Code", "User Name", "Student Id", "First Name", "Last Name", "Group Set"])
             yield read_and_flush()
 
-            queryset = queryset.annotate(group=F("section__group_code"), set=F("section__group_set"))
+            queryset = queryset.annotate(group=group_expression, group_set=group_set_expression)
             for row in queryset.all():
                 csvwriter.writerow(
                     [
                         getattr(row, attr, "")
-                        for attr in ["group", "username", "number", "first_name", "last_name", "set"]
+                        for attr in ["group", "username", "number", "first_name", "last_name", "group_set"]
                     ]
                 )
                 yield read_and_flush()
 
         response = StreamingHttpResponse(rows(queryset), content_type="text/csv")
-        response["Content-Disposition"] = f"attachment; filename={self.model.__name__} Groups.csv"
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
         return response
+
+    @action(description="Export Minerva Lab Groups")
+    def export_lab_groups(self, request, queryset):
+        """Export selected accounts' lab-group memberships."""
+        return self._export_minerva_groups(
+            queryset,
+            F("section__group_code"),
+            F("section__group_set"),
+            f"{self.model.__name__} Lab Groups.csv",
+        )
+
+    @action(description="Export Minerva Tutorial Groups")
+    def export_tutorial_groups(self, request, queryset):
+        """Export selected accounts' tutorial-group memberships."""
+        # external imports
+        from tutorial.resources import MINERVA_TUTORIAL_GROUP_SET
+
+        return self._export_minerva_groups(
+            queryset,
+            F("tutorial_group_assignment__tutorial__code"),
+            Value(MINERVA_TUTORIAL_GROUP_SET),
+            f"{self.model.__name__} Tutorial Groups.csv",
+        )
 
     @action(description="Rebuild VITALs results")
     def rebuild_vitals(self, request, queryset):

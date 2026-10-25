@@ -6,6 +6,10 @@ from django.db.models import Q
 
 # external imports
 from ajax_select import LookupChannel, register
+from minerva.access import (
+    autocomplete_staff_for_user,
+    autocomplete_students_for_user,
+)
 
 # app imports
 from .models import Account, Section, academic_Q, students_Q, tutor_Q
@@ -119,7 +123,7 @@ class AcademicAccountLookup(LookupChannel):
         username = Q(username__istartswith=q)
         name = Q(first_name__istartswith=q) | Q(last_name__istartswith=q)
         email = Q(email__istartswith=q)
-        return self.model.objects.filter(academic_Q).filter(username | name | email)
+        return autocomplete_staff_for_user(request.user).filter(academic_Q).filter(username | name | email)
 
     def format_item_display(self, item):
         """Format the display text for an account.
@@ -161,7 +165,7 @@ class TutorAccountLookup(AcademicAccountLookup):
         username = Q(username__istartswith=q)
         name = Q(first_name__istartswith=q) | Q(last_name__istartswith=q)
         email = Q(email__istartswith=q)
-        return self.model.objects.filter(tutor_Q).filter(username | name | email)
+        return autocomplete_staff_for_user(request.user).filter(tutor_Q).filter(username | name | email)
 
 
 @register("user")
@@ -184,4 +188,4 @@ class StudentAccountLookup(AcademicAccountLookup):
         username = Q(username__istartswith=q)
         name = Q(first_name__istartswith=q) | Q(last_name__istartswith=q)
         email = Q(email__istartswith=q)
-        return self.model.objects.filter(students_Q).filter(username | name | email)
+        return autocomplete_students_for_user(request.user).filter(students_Q).filter(username | name | email)

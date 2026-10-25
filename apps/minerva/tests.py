@@ -332,6 +332,61 @@ class TestModule:
 
         assert enrollment.locked is False
 
+    def test_pass_all_vitals_creates_and_updates_only_results_for_enrolled_module(
+        self,
+        sample_module,
+        sample_status_code,
+        sample_user,
+        user_model,
+    ):
+        """Pass and lock existing and missing VITAL results for the enrolled module."""
+        # external imports
+        from vitals.models import VITAL, VITAL_Result
+
+        # app imports
+        from .models import ModuleEnrollment
+
+        administrator = user_model.objects.create(
+            username="administrator",
+            number=987654,
+            is_staff=True,
+            is_superuser=True,
+        )
+        enrollment = ModuleEnrollment.objects.create(
+            module=sample_module,
+            student=sample_user,
+            status=sample_status_code,
+        )
+        existing_vital = VITAL.objects.create(name="Existing VITAL", module=sample_module, VITAL_ID="V001")
+        missing_vital = VITAL.objects.create(name="Missing VITAL", module=sample_module, VITAL_ID="V002")
+        existing_result = VITAL_Result.objects.create(vital=existing_vital, user=sample_user, passed=False)
+        other_module = Module.objects.create(
+            uuid="other-module",
+            code="PHAS1235",
+            exam_code=1,
+            name="Other Module",
+            credits=10,
+            level=1,
+            year=sample_module.year,
+            semester=1,
+        )
+        other_vital = VITAL.objects.create(name="Other VITAL", module=other_module, VITAL_ID="V001")
+
+        result_count = enrollment.pass_all_vitals(locked_by=administrator)
+
+        assert result_count == 2
+        existing_result.refresh_from_db()
+        assert existing_result.passed is True
+        assert existing_result.locked is True
+        assert existing_result.locked_by == administrator
+        assert existing_result.date_passed is not None
+        created_result = VITAL_Result.objects.get(vital=missing_vital, user=sample_user)
+        assert created_result.passed is True
+        assert created_result.locked is True
+        assert created_result.locked_by == administrator
+        assert created_result.date_passed is not None
+        assert not VITAL_Result.objects.filter(vital=other_vital, user=sample_user).exists()
+
     def test_update_enrollments_retains_locked_parent_enrollment(
         self, monkeypatch, sample_module, sample_status_code, sample_user
     ):
@@ -574,7 +629,7 @@ class TestGradebookColumnChangeListForm:
         assert other_test not in qs
 
     def test_form_preselects_current_test(self, sample_module, sample_test):
-        """Test that the form pre-selects the instance's current test value.
+        """Test that the form preselects the instance's current test value.
 
         Args:
             sample_module (Module): A test module instance.

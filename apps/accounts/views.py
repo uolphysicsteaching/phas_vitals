@@ -13,7 +13,7 @@ from django.contrib.auth.views import PasswordChangeView
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.mail import EmailMessage
 from django.db.models import FloatField, Min, OuterRef, Q, Subquery
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.template import loader
 from django.urls import reverse_lazy
 from django.utils import timezone as tz
@@ -26,6 +26,10 @@ import numpy as np
 import pandas as pd
 from dal import autocomplete
 from htmx_views.views import HTMXProcessMixin
+from minerva.access import (
+    autocomplete_staff_for_user,
+    autocomplete_students_for_user,
+)
 from util.http import buffer_to_base64, svg_data
 from util.spreadsheet import TutorReportSheet, save_virtual_workbook
 from util.views import (
@@ -106,19 +110,23 @@ class TutorGroupEmailsView(IsSuperuserViewMixin, FormView):
 class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
     """View class to provide one page of the student summary."""
 
+    category_templates = {
+        "dashboard": "accounts/parts/summary_plots.html",
+        "meeting": "accounts/parts/summary_meetings.html",
+        "required_work": "accounts/parts/summary_required.html",
+        "vitals": "accounts/parts/summary_vitals.html",
+    }
+
+    def get(self, request, *args, **kwargs):
+        """Return an empty response when a dashboard partial is requested without HTMX."""
+        if not getattr(request, "htmx", False):
+            return HttpResponse(status=204)
+        return super().get(request, *args, **kwargs)
+
     def get_template_names(self):
-        """Swich templates based on the page we're looking at."""
-        match self.kwargs.get("category", "dashboard"):
-            case "dashboard":
-                return "accounts/parts/summary_plots.html"
-            case "vitals":
-                return "accounts/parts/summary_vitals.html"
-            case "required_work":
-                return "accounts/parts/summary_required.html"
-            case "meeting":
-                return "accounts/parts/summary_meetings.html"
-            case _:
-                return "accounts/parts/summary_category.html"
+        """Switch templates based on the page we're looking at."""
+        category = self.kwargs.get("category", "dashboard")
+        return self.category_templates.get(category, "accounts/parts/summary_category.html")
 
     def get_context_data_function(self, **kwargs):
         """Return a handler for get_context_data.
@@ -152,6 +160,8 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
         categories = {x.tag: x for x in TestCategory.objects.filter(module__in=self.modules, in_dashboard=True)}
         category = self.kwargs.get("category", "dashboard")
         self.category = categories.get(category)
+        if category not in self.category_templates and self.category is None:
+            raise Http404("Unknown student summary category.")
 
         context = super().get_context_data(**kwargs)
         context |= {
@@ -269,14 +279,10 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
         )
         today = tz.localdate()
         meetings = [meeting for meeting in scheduled_meetings if meeting.is_available_for(self.user, on_date=today)]
-        try:
-            cohort = self.user.tutorial_group_assignment.tutorial.cohort
-        except ObjectDoesNotExist:
-            cohort = None
         future_meetings = [
             meeting
             for meeting in scheduled_meetings
-            if cohort is not None and (first_day := meeting.first_day(cohort)) is not None and first_day > today
+            if (first_day := meeting.first_day()) is not None and first_day > today
         ]
         attendance_by_meeting = {
             attendance.meeting_id: attendance
@@ -357,9 +363,12 @@ class StudentSummaryView(IsStudentViewixin, TemplateView):
                 category  # NB template needs to only use category attributes that are not module dependent.
             )
 
+        tutor = self.user.apt
         context = super().get_context_data(**kwargs)
         context |= {
             "user": self.user,
+            "tutor": tutor,
+            "can_email_student": self.request.user.is_superuser or self.request.user.pk == getattr(tutor, "pk", None),
             "modules": modules,
             "categories": categories,
             "dashboard_path": f"/accounts/detail/{self.user.number}/dashboard/",
@@ -377,7 +386,7 @@ class StudentAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Account.objects.none()
 
-        qs = Account.objects.filter(is_staff=False)
+        qs = autocomplete_students_for_user(self.request.user)
 
         if self.q:
             try:
@@ -399,7 +408,7 @@ class StaffAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Account.objects.none()
 
-        qs = Account.objects.filter(is_staff=True)
+        qs = autocomplete_staff_for_user(self.request.user).filter(is_staff=True)
 
         if self.q:
             qs = qs.filter(

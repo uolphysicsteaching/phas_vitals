@@ -1,5 +1,6 @@
 # Python imports
 """Models for integration with minerva."""
+
 # Python imports
 import logging
 import re
@@ -637,6 +638,47 @@ class ModuleEnrollment(models.Model):
         if attempted.count() < vitals.count():
             return None
         return vitals.count() == passed.count()
+
+    def pass_all_vitals(self, locked_by, date_passed=None):
+        """Pass and lock all VITALs for the enrolled student on this module.
+
+        Args:
+            locked_by (Account):
+                The administrator making the manual award.
+            date_passed (datetime, optional):
+                The achievement date to use for results without one.
+
+        Returns:
+            (int):
+                The number of VITAL results created or updated.
+        """
+        # external imports
+        from vitals.models import VITAL_Result
+
+        if date_passed is None:
+            date_passed = tz.now()
+
+        result_count = 0
+        for vital in self.module.VITALS.all():
+            result, created = VITAL_Result.objects.get_or_create(
+                vital=vital,
+                user=self.student,
+                defaults={
+                    "passed": True,
+                    "date_passed": date_passed,
+                    "locked": True,
+                    "locked_by": locked_by,
+                },
+            )
+            if not created:
+                result.passed = True
+                result.locked = True
+                result.locked_by = locked_by
+                if result.date_passed is None:
+                    result.date_passed = date_passed
+                result.save(update_fields=("passed", "date_passed", "locked", "locked_by"))
+            result_count += 1
+        return result_count
 
     def __str__(self):
         """Prettier representation of the enrollment."""

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Common Form Classes."""
+
 # Python imports
 import base64
 import binascii

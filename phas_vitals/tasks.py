@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Configure celery for phas_vitals."""
+
 # Python imports
 import functools
 import os

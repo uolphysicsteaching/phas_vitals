@@ -1,5 +1,6 @@
 # Django imports
 """Application config settings for util app."""
+
 # Django imports
 from django.apps import AppConfig
 

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 # Django imports
 from django.contrib.auth.models import Group
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
@@ -17,6 +17,7 @@ from django.urls import reverse
 from accounts.models import Account, Cohort, TermDate, Year
 from accounts.views import StudentSummaryPageView
 from minerva.models import Module, ModuleEnrollment, StatusCode
+from tutorial.forms import EngagementEntryForm
 from tutorial.templatetags.tutorial_tags import engagement
 from tutorial.views import (
     AdminEngagementSummaryView,
@@ -35,6 +36,7 @@ from .models import (
     MeetingQuestion,
     Question,
     Session,
+    SessionType,
     Tutorial,
     TutorialAssignment,
 )
@@ -203,6 +205,56 @@ class EngagementSessionModuleTests(TestCase):
 
         self.assertEqual(list(queryset.values_list("student", flat=True)), [self.first_student.pk])
         self.assertFalse(Attendance.objects.filter(student=self.second_student, session=self.first_session).exists())
+
+    def test_unrelated_staff_cannot_create_or_read_foreign_group_attendance(self):
+        """Block direct group/session URLs for staff without a role or tutee relationship."""
+        unrelated_staff = Account.objects.create_user(username="unrelated-staff", number=993005, is_staff=True)
+        view = SubmitStudentEngagementView()
+        view.request = RequestFactory().get("/")
+        view.request.user = unrelated_staff
+        view.kwargs = {"session": f"{self.group.pk}:{self.first_session.pk}"}
+
+        with self.assertRaises(PermissionDenied):
+            view.get_queryset()
+
+        self.assertFalse(Attendance.objects.filter(session=self.first_session).exists())
+
+    def test_module_leader_can_manage_enrolled_students(self):
+        """Allow staff with a module role to manage its enrolled students in another tutor's group."""
+        module_leader = Account.objects.create_user(username="module-leader", number=993006, is_staff=True)
+        self.first_module.module_leader = module_leader
+        self.first_module.save(update_fields=["module_leader"])
+        view = SubmitStudentEngagementView()
+        view.request = RequestFactory().get("/")
+        view.request.user = module_leader
+        view.kwargs = {"session": f"{self.group.pk}:{self.first_session.pk}"}
+
+        queryset = view.get_queryset()
+
+        self.assertEqual(list(queryset.values_list("student", flat=True)), [self.first_student.pk])
+
+    def test_engagement_form_cannot_reassign_student_or_session(self):
+        """Ignore forged student and session values when updating attendance score."""
+        attendance = Attendance.objects.create(
+            student=self.first_student,
+            session=self.first_session,
+            type=SessionType.TUTORIAL,
+        )
+        score = next(
+            value
+            for value, _ in EngagementEntryForm(instance=attendance).fields["score"].choices
+            if value not in ("", None)
+        )
+        form = EngagementEntryForm(
+            data={"student": self.second_student.pk, "session": self.second_session.pk, "score": score},
+            instance=attendance,
+        )
+
+        self.assertTrue(form.is_valid(), form.errors)
+        updated = form.save(commit=False)
+        self.assertEqual(updated.student, self.first_student)
+        self.assertEqual(updated.session, self.first_session)
+        self.assertEqual(updated.score, score)
 
 
 class MeetingModelTests(TestCase):
@@ -635,25 +687,41 @@ class MeetingSummaryPageTests(TestCase):
 
     @classmethod
     def setUpTestData(cls):
-        cls.level = Year.objects.create(name="Summary Level", status="UG", level=1)
+        cls.level = Year.objects.create(name="Summary Level", status="UG", level=2)
         cls.student = Account.objects.create_user(username="summary-student", number=992001, year=cls.level)
+        cls.module_cohort = Cohort.objects.create(name="202526")
         cls.cohort = Cohort.objects.create(name="202627")
-        TermDate.objects.create(cohort=cls.cohort, week=1, start=date(2026, 8, 17))
-        TermDate.objects.create(cohort=cls.cohort, week=14, start=date(2027, 1, 18))
+        TermDate.objects.create(cohort=cls.module_cohort, week=1, start=date(2025, 9, 29))
+        TermDate.objects.create(cohort=cls.module_cohort, week=14, start=date(2026, 1, 26))
+        TermDate.objects.create(cohort=cls.cohort, week=1, start=date(2026, 9, 28))
+        TermDate.objects.create(cohort=cls.cohort, week=14, start=date(2027, 1, 25))
         tutor = Account.objects.create_user(username="summary-tutor", number=992002, is_staff=True)
-        tutorial = Tutorial.objects.create(code="SUMMARY-TEST", tutor=tutor, cohort=cls.cohort)
+        tutorial = Tutorial.objects.create(code="SUMMARY-TEST", tutor=tutor, cohort=cls.module_cohort)
         TutorialAssignment.objects.create(tutorial=tutorial, student=cls.student)
         cls.module = Module.objects.create(
-            uuid="summary-meeting-module", code="PHAS1000", name="Summary tutorials", year=cls.cohort
+            uuid="summary-meeting-module",
+            code="PHAS2000",
+            name="Summary tutorials",
+            level=2,
+            year=cls.module_cohort,
         )
         other_module = Module.objects.create(
-            uuid="other-summary-module", code="PHAS2000", name="Other summary", year=cls.cohort
+            uuid="other-summary-module",
+            code="PHAS2001",
+            name="Other summary",
+            level=2,
+            year=cls.module_cohort,
         )
         status = StatusCode.objects.create(code="RE")
         ModuleEnrollment.objects.create(module=cls.module, student=cls.student, status=status)
-        cls.later = Meeting.objects.create(name="Later", module=cls.module, due_semester=1, due_week=2)
-        cls.earlier = Meeting.objects.create(name="Earlier", module=cls.module, due_semester=1, due_week=1)
-        cls.future = Meeting.objects.create(name="Future", module=cls.module, due_semester=1, due_week=3)
+        cls.earlier = Meeting.objects.create(name="Semester 1 start", module=cls.module, due_semester=1, due_week=0)
+        cls.future = Meeting.objects.create(name="Semester 1 later", module=cls.module, due_semester=1, due_week=9)
+        cls.future_s2_first = Meeting.objects.create(
+            name="Semester 2 start", module=cls.module, due_semester=2, due_week=0
+        )
+        cls.future_s2_second = Meeting.objects.create(
+            name="Semester 2 later", module=cls.module, due_semester=2, due_week=9
+        )
         Meeting.objects.create(name="Different module", module=other_module, due_semester=1, due_week=1)
 
     def test_meeting_category_uses_its_dedicated_partial(self):
@@ -666,22 +734,47 @@ class MeetingSummaryPageTests(TestCase):
         self.assertEqual(view.get_context_data_function().__name__, "get_context_data_meeting")
 
     def test_meeting_becomes_available_on_first_day_of_due_week(self):
-        self.assertFalse(self.later.is_available_for(self.student, on_date=date(2026, 8, 23)))
-        self.assertTrue(self.later.is_available_for(self.student, on_date=date(2026, 8, 24)))
+        with patch("tutorial.models.tz.localdate", return_value=date(2026, 10, 7)):
+            self.assertEqual(self.earlier.scheduled_cohort, self.cohort)
+            self.assertEqual(self.earlier._shifted_cohort_name(self.module_cohort, 1), "202627")
+            self.assertEqual(self.earlier._shifted_cohort_name(self.module_cohort, 2), "202728")
+            self.assertFalse(self.earlier.is_available_for(self.student, on_date=date(2026, 9, 20)))
+            self.assertTrue(self.earlier.is_available_for(self.student, on_date=date(2026, 9, 21)))
+
+    def test_current_module_cohort_is_not_shifted_beyond_current_year(self):
+        """Keep the current academic year when the module row has already rolled forward."""
+        module = Module.objects.create(
+            uuid="current-summary-meeting-module",
+            code="PHAS2002",
+            name="Current summary tutorials",
+            level=2,
+            year=self.cohort,
+        )
+        meeting = Meeting.objects.create(name="Current cohort meeting", module=module, due_semester=1, due_week=0)
+
+        with patch("tutorial.models.tz.localdate", return_value=date(2026, 10, 7)):
+            self.assertEqual(meeting._shifted_cohort_name(self.cohort, 1), "202728")
+            self.assertEqual(meeting.scheduled_cohort, self.cohort)
 
     def test_meeting_context_separates_available_and_future_meetings(self):
         view = StudentSummaryPageView()
         view.kwargs = {"category": "meeting"}
         view.user = self.student
         view.request = RequestFactory().get("/")
-        with patch("accounts.views.tz.localdate", return_value=date(2026, 8, 30)):
+        with (
+            patch("accounts.views.tz.localdate", return_value=date(2026, 10, 7)),
+            patch("tutorial.models.tz.localdate", return_value=date(2026, 10, 7)),
+        ):
             context = view.get_context_data_meeting()
 
         self.assertEqual(
             [row["meeting"] for row in context["meetings"]],
-            [self.earlier, self.later],
+            [self.earlier],
         )
-        self.assertEqual(context["future_meetings"], [self.future])
+        self.assertEqual(
+            context["future_meetings"],
+            [self.future, self.future_s2_first, self.future_s2_second],
+        )
 
     def test_meeting_partial_links_to_template_and_attendance_views(self):
         html = render_to_string(

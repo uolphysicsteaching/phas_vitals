@@ -30,6 +30,7 @@ __all__ = [
     "MeetingAttendanceDeleteView",
     "MeetingAttendanceDetailView",
     "MeetingAttendanceUpdateView",
+    "ShowMeetingAttendanceResultsView",
     "QuestionManageCreateView",
     "QuestionManageDeleteView",
     "QuestionManageListView",
@@ -53,6 +54,7 @@ from .engagement import (
     TutorStudentEngagementSummary,
 )
 from .groups import AssignTutorGroupsView, ToggleTutorialAssignmentField
+from .meeting_results import ShowMeetingAttendanceResultsView
 from .meetings import (
     MeetingAttendanceActionView,
     MeetingAttendanceCreateView,

@@ -17,8 +17,9 @@ from ajax_select import urls as ajax_select_urls
 
 # app imports
 from .api import router
-from .settings.production import PROJECT_ROOT
 from .views import E403View, E404View, E500View, HomeView, HtmxLogoutView
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Set Error handlers
 handler404 = E404View.as_view()

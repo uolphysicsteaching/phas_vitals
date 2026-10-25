@@ -178,10 +178,6 @@ USE_I18N = False
 
 # ##### SECURITY CONFIGURATION ############################
 
-# We store the secret key here
-# The required SECRET_KEY is fetched at the end of this file
-SECRET_FILE = (PROJECT_ROOT_PATH / "run" / "SECRET.key").absolute()
-
 # these persons receive error notification
 ADMINS = (("Gavin  Burnell", "G.Burnell@leeds.ac.uk"),)
 MANAGERS = ADMINS
@@ -298,19 +294,9 @@ USE_I18N = True
 USE_TZ = True
 
 
-# Finally grab the SECRET KEY
-try:
-    SECRET_KEY = SECRET_FILE.read_text().strip()
-except IOError:
-    try:
-        # Django imports
-        from django.utils.crypto import get_random_string
-
-        chars = "abcdefghijklmnopqrstuvwxyz0123456789!$%&()=+-_"
-        SECRET_KEY = get_random_string(50, chars)
-        SECRET_FILE.write_text(SECRET_KEY)
-    except IOError:
-        raise Exception("Could not open %s for writing!" % SECRET_FILE)
+# Runtime settings must obtain the secret key from CREDENTIALS_DIRECTORY.
+# The test settings module supplies its own test-only value.
+SECRET_KEY = None
 
 # LOGGING config
 
@@ -428,14 +414,14 @@ BATON = {
             "type": "free",
             "label": "Frontend",
             "url": "https://phas-vitals.leeds.ac.uk",
-            "icon": "fa-solid fa-house-chimney-window",
+            "icon": "home",
         },
         {"type": "title", "label": "main", "apps": ("auth",)},
         {
             "type": "app",
             "name": "accounts",
             "label": "Users and Accounts",
-            "icon": "fa fa-users",
+            "icon": "groups",
             "default_open": False,
             "models": (
                 {"name": "account", "label": "Users"},
@@ -448,7 +434,7 @@ BATON = {
             "type": "app",
             "name": "minerva",
             "label": "Minerva Interaction",
-            "icon": "fa fa-graduation-cap",
+            "icon": "school",
             "default_open": False,
             "models": (
                 {"name": "module", "label": "Modules"},
@@ -463,7 +449,7 @@ BATON = {
             "type": "app",
             "name": "vitals",
             "label": "VITALs",
-            "icon": "fa fa-heartbeat",
+            "icon": "cardiology",
             "default_open": False,
             "models": (
                 {"name": "vital", "label": "VITALs"},
@@ -474,7 +460,7 @@ BATON = {
         {
             "type": "free",
             "label": "Background Tasks",
-            "icon": "fa fa-solid fa-list-check",
+            "icon": "checklist",
             "default_open": False,
             "children": (
                 {"type": "model", "label": "Periodic Tasks", "name": "periodictask", "app": "django_celery_beat"},
@@ -485,7 +471,7 @@ BATON = {
         {
             "type": "free",
             "label": "Configuration",
-            "icon": "fa fa-solid fa-screwdriver-wrench",
+            "icon": "construction",
             "default_open": False,
             "children": (
                 {"type": "model", "label": "Sites", "name": "site", "app": "sites"},
@@ -569,6 +555,7 @@ CELERY_TASK_TRACK_STARTED = True
 SITETREE_CLS = "util.tree.CustomSiteTree"
 SITETREE_MODEL_TREE = "util.GroupedTree"
 SITETREE_MODEL_TREE_ITEM = "util.GroupedTreeItem"
+SITETREE_CACHE_TIMEOUT = 0
 
 # ##### Import config from apps ############################
 

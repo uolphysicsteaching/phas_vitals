@@ -225,7 +225,8 @@ Third-party App Settings
 
 ``BATON``
     Configures the Baton admin theme: site header, title, dark mode, gravatar
-    support, and the custom admin navigation menu.
+    support, and the custom admin navigation menu. Menu ``icon`` values use
+    Google Material Symbol names, as required by Baton 5.
 
 ``DJANGO_TABLES2_TEMPLATE``
     ``"django_tables2/bootstrap5-responsive.html"``
@@ -243,6 +244,9 @@ Third-party App Settings
     Customise the sitetree navigation library to use the project's
     ``GroupedTree`` and ``GroupedTreeItem`` models from the ``util`` app.
 
+``SITETREE_CACHE_TIMEOUT``
+    ``0`` – disables persistent sitetree caching so admin ordering changes are immediately visible.
+
 Per-app Settings
 ^^^^^^^^^^^^^^^^
 
@@ -257,10 +261,25 @@ automatically imported from each such module:
 development.py
 --------------
 
-Used for local development. Imports ``secrets.py`` (not in version control) which
-provides ``DATABASES`` and any other local overrides::
+Used for local development. Both development and production require a complete
+credential document at ``$CREDENTIALS_DIRECTORY/settings.json``.
 
-    from .secrets import *  # noqa
+The directory must be absolute and readable. A missing, unreadable, malformed,
+or incomplete document, or an unset ``CREDENTIALS_DIRECTORY``, makes application
+initialisation fail. The document contains exactly these JSON keys:
+
+* ``SECRET_KEY``
+* ``DATABASES`` (including the default connection's ``ENGINE``, ``NAME``,
+  ``USER``, ``PASSWORD``, ``HOST``, and ``PORT``)
+* ``AUTH_ADFS``
+* ``SAS_DATA`` (``URL``, ``TOKEN``, and ``CONTAINER``)
+* ``SERVICE_USER`` (``username`` and ``password``)
+* ``API_KEY_ENCRYPTION_KEY``
+* ``CELERY_BROKER_URL``
+
+Use a root-managed or systemd credential directory in production. Do not put
+this document in the checkout or set its contents as shell environment
+variables. Checkout-resident ``secrets.py`` files are not supported.
 
 Additionally sets:
 
@@ -277,7 +296,8 @@ Additionally sets:
 production.py
 -------------
 
-Imports all settings from ``development.py`` and then adds security hardening:
+Imports ``common.py``, then applies credentials using the same policy as
+``development.py``, and adds security hardening:
 
 ``SECURE_HSTS_SECONDS``
     ``3600``
@@ -321,10 +341,10 @@ Settings for the test suite (used by ``pytest-django``). Overrides:
 * Sets ``CELERY_TASK_ALWAYS_EAGER = True`` so tasks run synchronously.
 
 
-secrets.py
-----------
+credentials/settings.json
+-------------------------
 
-**Not included in version control.** Must be created manually in
-``phas_vitals/settings/``. At a minimum it should import from ``common.py`` and
-define ``DATABASES``. See :ref:`quickstart <label-quickstart-secrets>` for an
-example SQLite configuration.
+The root-project ``credentials/settings.json`` is a local transition location
+for a complete credential document. It must be owner-readable only and ignored
+by Git. Production deployments should instead provide the same document through
+a systemd credential directory.

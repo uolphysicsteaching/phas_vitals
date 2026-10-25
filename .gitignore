@@ -24,6 +24,7 @@ coverage_html
 
 *secrets.*
 *SECRET*
+credentials/
 
 # Spyder project files
 .spyproject
