@@ -536,7 +536,10 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
                 cat.plot = ImageData(data=buffer_to_base64(buffer, "image/gif"), alt=cat.label)
             output.append(cat)
         context["categories"] = output
-        context["plot"] = ImageData(data=svg_data(self.mod_cdf(), base64=True), alt="Summary Student Scores")
+        if figure := self.mod_cdf():
+            context["plot"] = ImageData(data=svg_data(figure, base64=True), alt="Summary Student Scores")
+        else:
+            context["plot"] = None
         return context
 
     def mod_cdf(self, figure=None, ax=None):
@@ -556,7 +559,19 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
         data = {}
         for cat in cats.all():
             if cat.xlsx.exists():
-                data[f"{cat.module.code}:{cat.label}"] = pd.read_excel(cat.xlsx).set_index("Date").iloc[-1]
+                try:
+                    scores = pd.read_excel(cat.xlsx)
+                    if "Date" not in scores or scores.empty:
+                        continue
+                    latest_scores = scores.set_index("Date").iloc[-1]
+                except (IndexError, KeyError, OSError, ValueError):
+                    continue
+                if latest_scores.empty:
+                    continue
+                data[f"{cat.module.code}:{cat.label}"] = latest_scores
+        if not data:
+            plt.close(figure)
+            return None
         data = pd.DataFrame(data).sort_index()
         activity = {
             x[0]: x[1]
@@ -570,12 +585,17 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
         data["Activity"] = activity
 
         x = np.linspace(0, 101, 102)
+        plotted = False
         for ix, k in enumerate(data.columns):
-            entries = data[k].loc[~np.isnan(data[k])]  # Remove bad marks
+            entries = pd.to_numeric(data[k], errors="coerce").dropna()
             if len(entries) < 4:  # Insufficient entries to compute a cdf
                 continue
             y = np.array([100 * len(entries[entries >= ix]) / len(entries) for ix in x])
             plt.step(x, y, linewidth=2, label=k)
+            plotted = True
+        if not plotted:
+            plt.close(figure)
+            return None
         ax.legend(fontsize="small", loc="upper right")
         ax.set_xlabel("Student Mark %")
         ax.set_ylabel("% students getting this mark or better")

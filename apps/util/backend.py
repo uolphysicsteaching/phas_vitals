@@ -4,6 +4,7 @@
 import hashlib
 import hmac
 import logging
+import math
 import os
 from json import JSONDecodeError
 
@@ -35,6 +36,13 @@ logger_drf = logging.getLogger("drf_authentication")
 class LeedsAdfsBaseBackend(AdfsAuthCodeBackend):
     """Subclass of AdfsAuthCodeBackend to customise user creation."""
 
+    @staticmethod
+    def _normalise_activity_score(user):
+        """Replace an invalid derived activity score with its no-data value."""
+        if user.activity_score is not None and not math.isfinite(user.activity_score):
+            logger.warning("Replacing invalid activity score during authentication for account %s.", user.pk)
+            user.activity_score = None
+
     def process_access_token(self, access_token, adfs_response=None):
         """Check the user is ok by getting the Account object."""
         if not access_token:
@@ -58,6 +66,7 @@ class LeedsAdfsBaseBackend(AdfsAuthCodeBackend):
 
         signals.post_authenticate.send(sender=self, user=user, claims=claims, adfs_response=adfs_response)
 
+        self._normalise_activity_score(user)
         user.full_clean()
         user.save()
         return user

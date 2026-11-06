@@ -4,6 +4,7 @@
 import hashlib
 import hmac
 import json
+from unittest.mock import Mock, patch
 
 # Django imports
 from django.db import connection
@@ -12,6 +13,68 @@ from django.db import connection
 import pandas as pd
 import pytest
 from rest_framework.test import APIRequestFactory
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
+def test_adfs_backend_clears_non_finite_activity_scores(score):
+    """Treat a non-finite derived activity score as unavailable during sign-in."""
+    # app imports
+    from util.backend import LeedsAdfsBaseBackend
+
+    class User:
+        """Minimal user object for derived-score normalisation."""
+
+        activity_score = score
+        pk = 1
+
+    user = User()
+
+    LeedsAdfsBaseBackend._normalise_activity_score(user)
+
+    assert user.activity_score is None
+
+
+@pytest.mark.parametrize("score", [0.0, 50.0, 100.0, None])
+def test_adfs_backend_preserves_valid_activity_scores(score):
+    """Preserve valid activity scores during sign-in."""
+    # app imports
+    from util.backend import LeedsAdfsBaseBackend
+
+    class User:
+        """Minimal user object for derived-score normalisation."""
+
+        activity_score = score
+        pk = 1
+
+    user = User()
+
+    LeedsAdfsBaseBackend._normalise_activity_score(user)
+
+    assert user.activity_score == score
+
+
+def test_adfs_backend_authenticates_user_after_clearing_non_finite_activity_score(monkeypatch):
+    """Allow a valid callback to complete when its account has a stale non-finite score."""
+    # app imports
+    from util.backend import LeedsAdfsBaseBackend
+
+    backend = LeedsAdfsBaseBackend()
+    user = Mock(activity_score=float("inf"), pk=1)
+    claims = {"tid": "adfs"}
+    monkeypatch.setattr(backend, "validate_access_token", lambda access_token: claims)
+    monkeypatch.setattr(backend, "process_user_groups", lambda claims, access_token: [])
+    monkeypatch.setattr(backend, "create_user", lambda claims: user)
+    monkeypatch.setattr(backend, "update_user_attributes", lambda user, claims: None)
+    monkeypatch.setattr(backend, "update_user_groups", lambda user, groups: None)
+    monkeypatch.setattr(backend, "update_user_flags", lambda user, claims, groups: None)
+
+    with patch("util.backend.signals.post_authenticate.send"):
+        result = backend.process_access_token("valid-access-token")
+
+    assert result is user
+    assert user.activity_score is None
+    user.full_clean.assert_called_once_with()
+    user.save.assert_called_once_with()
 
 
 @pytest.mark.unit

@@ -91,15 +91,15 @@ def _update_engine(accounts):
             summary.save()
         try:
             summary = np.array(summaries.values_list("module__credits", "category__weighting", "score")).astype(float)
-            if summary.size == 0:  # No results must be a zero score
-                account.activity_score = np.nan
+            if summary.size == 0:
+                account.activity_score = None
             else:
                 summary = summary[~np.any(np.isnan(summary), axis=1)]  # remove NaNs
-                account.activity_score = float(
-                    np.nansum(np.nanprod(summary, axis=1)) / np.nansum(np.nanprod(summary[:, :2], axis=1))
-                )
-        except (ValueError, ZeroDivisionError):
-            account.activity_score = np.nan
+                weighting_total = np.nansum(np.nanprod(summary[:, :2], axis=1))
+                score = np.nansum(np.nanprod(summary, axis=1)) / weighting_total if weighting_total else np.nan
+                account.activity_score = float(score) if np.isfinite(score) else None
+        except (FloatingPointError, ValueError, ZeroDivisionError):
+            account.activity_score = None
         logger.debug(f"Setting account {account} activity_score {account.activity_score}")
         account.save()
 
