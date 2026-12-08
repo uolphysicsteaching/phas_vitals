@@ -100,9 +100,9 @@ def import_gradebook():
             else:
                 imported_modules.append(module.key)
                 logger.debug(f"Imported {module.key} {module.json_updated}")
-        except Exception as error:
+        except Exception:
             bad_modules.append(f"Issues processing json for {module=} - {format_exc()}")
-            logger.debug(bad_modules[-1])
+            logger.exception("Failed to import Minerva module %s.", module)
 
     update_all_users.delay()
     if bad_modules:
@@ -139,9 +139,9 @@ def import_one_module(module_pk):
         else:
             imported_modules.append(module.key)
             logger.debug(f"Imported {module.key} {module.json_updated}")
-    except Exception as error:
+    except Exception:
         bad_modules.append(f"Issues processing json for {module=} - {format_exc()}")
-        logger.debug(bad_modules[-1])
+        logger.exception("Failed to import Minerva module %s.", module)
 
     if bad_modules:
         return bad_modules
@@ -164,6 +164,7 @@ def rebuild_one_test(test_pk):
     )
     test.grades_from_columns(columns=test._ordered_columns)
     test.attempts_from_columns(columns=test._ordered_columns)
+    test.recalculate_result_pass_statuses()
     return f"Updated test results for {test.name}"
 
 

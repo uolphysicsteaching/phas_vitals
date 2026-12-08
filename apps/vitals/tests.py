@@ -1114,3 +1114,41 @@ class TestVITALCheckForQueryset:
 
         assert count == 1
         assert VITAL_Result.objects.filter(vital=sample_vital, user=sample_user, passed=True).exists()
+
+    @pytest.mark.parametrize(
+        ("override_vitals", "locked"),
+        [(True, False), (False, True)],
+    )
+    def test_check_vital_for_queryset_preserves_manually_controlled_pass(
+        self,
+        sample_vital,
+        sample_user,
+        sample_test,
+        sample_module,
+        sample_status_code,
+        override_vitals,
+        locked,
+    ):
+        """Do not fail a manually controlled result during a bulk recalculation."""
+        # external imports
+        from minerva.models import Test_Score
+
+        sample_module.students.add(sample_user)
+        sample_user.override_vitals = override_vitals
+        sample_user.save(update_fields=("override_vitals",))
+        VITAL_Test_Map.objects.create(
+            test=sample_test,
+            vital=sample_vital,
+            necessary=True,
+            sufficient=False,
+            condition="pass",
+        )
+        score, _ = Test_Score.objects.get_or_create(test=sample_test, user=sample_user)
+        Test_Score.objects.filter(pk=score.pk).update(passed=False)
+        result = VITAL_Result.objects.create(vital=sample_vital, user=sample_user, passed=True, locked=locked)
+
+        changed = sample_vital.check_vital_for_queryset(sample_module.students.all())
+
+        result.refresh_from_db()
+        assert changed == 0
+        assert result.passed is True

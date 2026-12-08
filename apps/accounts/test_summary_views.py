@@ -9,8 +9,6 @@ from django.test import RequestFactory, TestCase, override_settings
 
 # external imports
 import pandas as pd
-
-# app imports
 from accounts.models import Cohort
 from accounts.views import CohortScoresOverview
 from minerva.models import Module, TestCategory as MinervaTestCategory

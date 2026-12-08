@@ -64,6 +64,7 @@ class VITAL_Test_MapInline(admin.StackedInline):
     form = VITAL_Test_MapForm
     extra = 0
     fk_name = "test"
+    show_change_link = True
 
 
 class VITAL_Test_Map_VITAL_Inline(admin.StackedInline):
@@ -72,6 +73,7 @@ class VITAL_Test_Map_VITAL_Inline(admin.StackedInline):
     model = VITAL_Test_Map
     form = VITAL_Test_MapForm
     extra = 0
+    show_change_link = True
 
 
 class VITAL_ResultInline(admin.StackedInline):
@@ -80,16 +82,19 @@ class VITAL_ResultInline(admin.StackedInline):
     model = VITAL_Result
     form = VITAL_ResultForm
     extra = 0
+    autocomplete_fields = ("user", "locked_by")
+    show_change_link = True
 
     def get_queryset(self, request):
         """Return optimised queryset with select_related to avoid N+1 queries."""
-        return super().get_queryset(request).select_related("user", "vital", "vital__module")
+        return super().get_queryset(request).select_related("user", "vital", "vital__module", "locked_by")
 
 
 class VITAL_ResultUserInline(VITAL_ResultInline):
     """Same as the parent class, but specifues the fk_name"""
 
     fk_name = "user"
+    readonly_fields = ("user", "vital", "locked_by")
 
 
 class VITALInline(admin.StackedInline):
@@ -98,6 +103,7 @@ class VITALInline(admin.StackedInline):
     model = VITAL
     form = VITALForm
     extra = 0
+    show_change_link = True
 
 
 add_inlines("accounts.Account", VITAL_ResultUserInline, "vital_results")

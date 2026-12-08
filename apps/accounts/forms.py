@@ -105,7 +105,10 @@ class TutorSelectForm(forms.Form):
 
     class Media:
         css = {"all": ["jquery-multiselect/jquery.multiselect.css"]}
-        js = ["jquery-multiselect/jquery.multiselect.js", "jquery-multiselect/jquery.multiselect.init.js"]
+        js = [
+            "jquery-multiselect/jquery.multiselect.js",
+            "jquery-multiselect/jquery.multiselect.init.js",
+        ]
 
     apt = forms.ModelMultipleChoiceField(
         queryset=Account.objects.filter(is_staff=True).order_by("last_name", "first_name"),
@@ -116,7 +119,9 @@ class CohortSelectForm(forms.Form):
     """A form to select an academic cohort."""
 
     cohort = forms.ModelChoiceField(
-        required=False, queryset=Cohort.objects.all(), widget=Select(attrs={"onChange": "this.form.submit();"})
+        required=False,
+        queryset=Cohort.objects.all(),
+        widget=Select(attrs={"onChange": "this.form.submit();"}),
     )
 
 
@@ -190,7 +195,8 @@ class ToggleVITALForm(forms.Form):
     display_name = forms.CharField(disabled=True, label="Student Name", required=False)
     username = forms.CharField(widget=forms.HiddenInput())
     VITAL = forms.ModelChoiceField(
-        queryset=Account.VITALS.field.model.objects.all(), widget=autocomplete.ModelSelect2(url="vitals:VITAL_lookup")
+        queryset=Account.VITALS.field.model.objects.all(),
+        widget=autocomplete.ModelSelect2(url="vitals:VITAL_lookup"),
     )
     passed = forms.ChoiceField(choices=[(None, "-"), (False, "No Passed"), (True, "Passed")])
 

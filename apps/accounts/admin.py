@@ -373,6 +373,13 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
     list_select_related = ("year", "programme", "section")
     actions = ["rebuild_vitals", "export_roster", "export_lab_groups", "export_tutorial_groups"]
 
+    def formfield_for_manytomany(self, db_field, request, **kwargs):
+        """Load permission labels without querying their content types one by one."""
+        formfield = super().formfield_for_manytomany(db_field, request, **kwargs)
+        if db_field.name == "user_permissions" and formfield is not None:
+            formfield.queryset = formfield.queryset.select_related("content_type")
+        return formfield
+
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
         return UserResource

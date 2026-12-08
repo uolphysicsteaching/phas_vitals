@@ -16,7 +16,7 @@ if credential_settings is None:
 credential_settings["AUTH_ADFS"] = AUTH_ADFS | credential_settings["AUTH_ADFS"]
 globals().update(credential_settings)
 
-DEBUG = True
+DEBUG = False
 
 LOGGING = deepcopy(LOGGING)
 LOGGING["root"]["level"] = "INFO"

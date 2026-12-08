@@ -1,7 +1,11 @@
 """Tests for the minerva app models and utilities."""
 
+# Python imports
+import logging
+
 # Django imports
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 from django.utils import timezone as tz
 
 # external imports
@@ -11,11 +15,13 @@ import pytest
 # app imports
 from .models import (
     Module,
+    Test as GradebookTest,
     Test_Attempt,
     Test_Score,
     locate_named_group,
     module_validator,
 )
+from .tasks import import_gradebook, rebuild_one_test
 from .views import StreamingImportTestsHistoryView
 
 
@@ -178,6 +184,34 @@ class TestHistoryImport:
         attempt.refresh_from_db()
         assert result["unchanged"] == 1
         assert attempt.score == 65.0
+
+
+@pytest.mark.django_db
+class TestResultPassStatusRecalculation:
+    """Tests for recalculating results after a threshold change."""
+
+    def test_rebuild_recalculates_existing_results_using_current_passing_score(
+        self, monkeypatch, sample_test, sample_user
+    ):
+        """Fail a previously passing result when its test threshold increases."""
+        result = Test_Score.objects.create(user=sample_user, test=sample_test)
+        Test_Attempt.objects.create(
+            attempt_id=f"{sample_test.test_id}-{sample_user.username}",
+            test_entry=result,
+            status="Completed",
+            score=60.0,
+        )
+        result.refresh_from_db()
+        assert result.passed is True
+
+        GradebookTest.objects.filter(pk=sample_test.pk).update(passing_score=70.0)
+        monkeypatch.setattr(GradebookTest, "grades_from_columns", lambda self, columns: None)
+        monkeypatch.setattr(GradebookTest, "attempts_from_columns", lambda self, columns: None)
+
+        rebuild_one_test.run(sample_test.pk)
+
+        result.refresh_from_db()
+        assert result.passed is False
 
 
 @pytest.mark.django_db
@@ -566,6 +600,195 @@ class TestTest:
         test = Test.objects.get(module=sample_module, name="Experiment 1")
         assert test.score_possible == 25.0
         assert test.passing_score == 20.0
+
+
+@pytest.mark.django_db
+@pytest.mark.unit
+class TestGradebookColumnImport:
+    """Tests for importing Gradebook columns from Minerva JSON."""
+
+    @pytest.mark.parametrize(
+        ("method_name", "property_name"),
+        [
+            ("update_attempts", "current_json_entries"),
+            ("update_grades", "current_json_scores"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("score", "ignore_zero", "expected_attempt_status", "expected_result_status", "expected_passed"),
+        [
+            (1.0, False, "Completed", "Graded", True),
+            (0.0, False, "Completed", "Graded", False),
+            (0.0, True, None, None, None),
+            (None, False, "NeedsGrading", "NeedsGrading", False),
+        ],
+    )
+    def test_normalises_needs_grading_when_score_is_present(
+        self,
+        monkeypatch,
+        sample_test,
+        sample_user,
+        method_name,
+        property_name,
+        score,
+        ignore_zero,
+        expected_attempt_status,
+        expected_result_status,
+        expected_passed,
+    ):
+        """Override NeedsGrading only when the imported score counts as a grade."""
+        # app imports
+        from .models import GradebookColumn
+
+        sample_test.score_possible = 1.0
+        sample_test.passing_score = 0.9
+        sample_test.ignore_zero = ignore_zero
+        sample_test.save()
+        column = GradebookColumn.objects.create(
+            gradebook_id="column-25",
+            name="Test column",
+            module=sample_test.module,
+            test=sample_test,
+        )
+        data = {
+            "id": "attempt-1",
+            "student": sample_user,
+            "score": score,
+            "status": "NeedsGrading",
+        }
+        monkeypatch.setattr(GradebookColumn, property_name, property(lambda self: [data]))
+
+        getattr(column, method_name)()
+
+        if expected_attempt_status is None:
+            assert Test_Attempt.objects.filter(test_entry__test=sample_test).count() == 0
+            assert Test_Score.objects.filter(test=sample_test, user=sample_user).count() == 0
+            return
+
+        attempt = Test_Attempt.objects.get(test_entry__test=sample_test, test_entry__user=sample_user)
+        result = attempt.test_entry
+        assert attempt.status == expected_attempt_status
+        assert result.status == expected_result_status
+        assert result.passed is expected_passed
+
+    def test_updates_existing_needs_grading_attempt_when_score_is_present(self, monkeypatch, sample_test, sample_user):
+        """Complete an existing pending attempt when its imported score is present."""
+        # app imports
+        from .models import GradebookColumn
+
+        sample_test.score_possible = 1.0
+        sample_test.passing_score = 0.9
+        sample_test.ignore_zero = False
+        sample_test.save()
+        column = GradebookColumn.objects.create(
+            gradebook_id="column-25",
+            name="Test column",
+            module=sample_test.module,
+            test=sample_test,
+        )
+        result = Test_Score.objects.create(test=sample_test, user=sample_user)
+        attempt = Test_Attempt.objects.create(
+            attempt_id=f"{sample_test.test_id}+attempt-1",
+            test_entry=result,
+            score=1.0,
+            status="NeedsGrading",
+        )
+        data = {
+            "id": "attempt-1",
+            "student": sample_user,
+            "score": 1.0,
+            "status": "NeedsGrading",
+        }
+        monkeypatch.setattr(GradebookColumn, "current_json_entries", property(lambda self: [data]))
+
+        column.update_attempts()
+
+        attempt.refresh_from_db()
+        result.refresh_from_db()
+        assert attempt.status == "Completed"
+        assert result.status == "Graded"
+        assert result.passed is True
+
+    def test_updates_existing_column_when_json_name_changes(self, monkeypatch, sample_module):
+        """Keep a column record when the source JSON name changes."""
+        # app imports
+        from . import models
+        from .models import GradebookColumn, Test
+
+        column = GradebookColumn.objects.create(
+            gradebook_id="column-25",
+            name="Original name",
+            module=sample_module,
+        )
+        json_data = [{"id": "column-25", "name": "Renamed column"}]
+        monkeypatch.setattr(models.json, "get_blob_by_name", lambda *args: json_data)
+        monkeypatch.setattr(Test, "create_or_update_from_json", lambda *args, **kwargs: None)
+
+        GradebookColumn.create_or_update_from_json(sample_module)
+
+        column.refresh_from_db()
+        assert column.name == "Renamed column"
+        assert GradebookColumn.objects.filter(module=sample_module, gradebook_id="column-25").count() == 1
+
+    def test_prevents_duplicate_module_gradebook_column_ids(self, sample_module):
+        """Reject a second record for the same Minerva gradebook column."""
+        # app imports
+        from .models import GradebookColumn
+
+        GradebookColumn.objects.create(
+            gradebook_id="column-25",
+            name="Original name",
+            module=sample_module,
+        )
+
+        with pytest.raises(IntegrityError):
+            GradebookColumn.objects.create(
+                gradebook_id="column-25",
+                name="Duplicate name",
+                module=sample_module,
+            )
+
+
+@pytest.mark.django_db
+@pytest.mark.unit
+class TestGradebookImportTask:
+    """Tests for the periodic Minerva gradebook importer."""
+
+    def test_continues_after_a_module_failure_and_logs_an_error(self, caplog, monkeypatch, sample_module):
+        """Continue importing other modules when one module update raises an exception."""
+        # app imports
+        from . import tasks
+
+        failing_module = sample_module
+        successful_module = Module.objects.create(
+            code="PHAS1001",
+            exam_code=1,
+            uuid="successful-module",
+            courseId="123456",
+            year=sample_module.year,
+            name="Successful module",
+            school=sample_module.school,
+        )
+        updated_module_pks = []
+
+        monkeypatch.setattr(Module, "data_ready", property(lambda self: True))
+        monkeypatch.setattr(Module, "json_updated", property(lambda self: tz.now()))
+        monkeypatch.setattr(tasks.update_all_users, "delay", lambda: None)
+
+        def update_from_json(module, **kwargs):
+            updated_module_pks.append(module.pk)
+            if module.pk == failing_module.pk:
+                raise ValueError("invalid Minerva payload")
+            return True
+
+        monkeypatch.setattr(Module, "update_from_json", update_from_json)
+
+        with caplog.at_level(logging.ERROR, logger="celery_tasks"):
+            result = import_gradebook.run()
+
+        assert updated_module_pks == [failing_module.pk, successful_module.pk]
+        assert any("Failed to import Minerva module" in record.message for record in caplog.records)
+        assert result and "Issues processing json" in result[0]
 
 
 @pytest.mark.django_db

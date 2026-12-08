@@ -219,17 +219,26 @@ class NaturalKeyForeignKeyWidget(widgets.ForeignKeyWidget):
 
 
 class YearWidget(NaturalKeyForeignKeyWidget):
-    """Import export ediget that looks up programmes by name or code."""
+    """Look up a year of study by numeric level or name."""
 
     def clean(self, value, row=None, *args, **kwargs):
-        """Do a lookup attempting to match code or name."""
+        """Resolve a numeric level or year name, allowing empty values."""
         if value is None:
             return None
         value = str(value).strip()
-        qs = Year.objects.filter(Q(level=int(value)) | Q(name=value))
-        if qs.count() < 1:
-            return Year.objects.none()
-        return qs.last()
+        if not value:
+            return None
+        lookup = Q(name=value)
+        try:
+            level = int(value)
+        except ValueError:
+            pass
+        else:
+            lookup |= Q(level=level)
+        year = Year.objects.filter(lookup).last()
+        if year is None:
+            raise ValueError(f"Year '{value}' could not be resolved to a study level or year name.")
+        return year
 
 
 class ProgrammeWidget(widgets.ForeignKeyWidget):
@@ -467,7 +476,9 @@ class UserResource(resources.ModelResource):
     """Import Export resource class for Account objects."""
 
     groups = fields.Field(
-        column_name="groups", attribute="groups", widget=widgets.ManyToManyWidget(Group, ";", "name")
+        column_name="groups",
+        attribute="groups",
+        widget=widgets.ManyToManyWidget(Group, ";", "name"),
     )
     school = fields.Field(
         column_name="school",
@@ -493,7 +504,9 @@ class UserResource(resources.ModelResource):
     )
     username = fields.Field(column_name="username", attribute="username", widget=StrippedCharWidget())
     section = fields.Field(
-        column_name="section", attribute="section", widget=widgets.ForeignKeyWidget(Section, "name")
+        column_name="section",
+        attribute="section",
+        widget=widgets.ForeignKeyWidget(Section, "name"),
     )
 
     class Meta:
@@ -535,7 +548,13 @@ class UserResource(resources.ModelResource):
             "Email": _none,
             "ISS_Email": _none,
         },
-        "number": {"number": _none, "SID": _none, "Student_ID": _none, "Student ID": _none, "ID": _none},
+        "number": {
+            "number": _none,
+            "SID": _none,
+            "Student_ID": _none,
+            "Student ID": _none,
+            "ID": _none,
+        },
         "first_name": {
             "first_name": _none,
             "FName": _none,
@@ -556,6 +575,7 @@ class UserResource(resources.ModelResource):
         "school": {"school": _none, "School": _none, "Dept": _none},
         "year": {
             "year": _none,
+            "Year": _none,
             "Class": _none,
             "Student_Year": _none,
             "Modulecode": _year_from_code,
@@ -603,12 +623,20 @@ class UserResource(resources.ModelResource):
             row["groups"] = "Student"
         if "groups" in row and row["groups"] is not None and "Instructor" in row["groups"]:
             row["is_staff"] = 1
-        for bad_field in ["mark_count", "mark", "students"]:  # remove calculated fields from import
+        for bad_field in [
+            "mark_count",
+            "mark",
+            "students",
+        ]:  # remove calculated fields from import
             if bad_field in row:
                 del row[bad_field]
 
         return super(UserResource, self).import_row(
-            row, instance_loader, using_transactions=using_transactions, dry_run=dry_run, **kwargs
+            row,
+            instance_loader,
+            using_transactions=using_transactions,
+            dry_run=dry_run,
+            **kwargs,
         )
 
     def after_save_instance(self, instance, row, **kwargs):

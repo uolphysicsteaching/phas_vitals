@@ -340,7 +340,7 @@ LOGGING = {
     "loggers": {
         "auth": {"handlers": ["file"], "level": "INFO", "propagate": True},
         "django_auth_adfs": {"handlers": ["file_debug"], "level": "DEBUG", "propagate": True},
-        "celery_tasks": {"handlers": ["file_debug"], "level": "DEBUG", "propagate": True},
+        "celery_tasks": {"handlers": ["file_debug", "mail_admins"], "level": "DEBUG", "propagate": True},
         "django.request": {"handlers": ["mail_admins"], "level": "ERROR", "propagate": True},
         "django.security": {"handlers": ["mail_admins"], "level": "ERROR", "propagate": True},
         "phys_utils.middleware": {

@@ -135,6 +135,18 @@ class Test_ScoreInline(admin.StackedInline):
     fields = ["user", "test", "score", "passed"]
     extra = 0
     form = Test_ScoreForm
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Load score identities with the inline instead of once per rendered row."""
+        return super().get_queryset(request).select_related("user", "test", "test__module")
+
+
+class AccountTestScoreInline(Test_ScoreInline):
+    """Display immutable score identities efficiently on an account page."""
+
+    fk_name = "user"
+    readonly_fields = ("user", "test")
 
 
 class Test_AttemptInline(admin.StackedInline):
@@ -142,6 +154,7 @@ class Test_AttemptInline(admin.StackedInline):
 
     model = Test_Attempt
     extra = 0
+    show_change_link = True
     fieldsets = (
         (
             "Basic Details",
@@ -163,10 +176,18 @@ class ModuleEnrollmentInline(admin.TabularInline):
     model = ModuleEnrollment
     extra = 0
     autocomplete_fields = ("student",)
+    show_change_link = True
 
     def get_queryset(self, request):
         """Return an optimised queryset with select_related to avoid N+1 queries."""
-        return super().get_queryset(request).select_related("student", "status")
+        return super().get_queryset(request).select_related("module", "student", "status")
+
+
+class AccountModuleEnrollmentInline(ModuleEnrollmentInline):
+    """Use compact related-object selectors for enrolments on an account page."""
+
+    fk_name = "student"
+    autocomplete_fields = ("module", "status")
 
 
 class TestCategoryInline(admin.StackedInline):
@@ -174,10 +195,11 @@ class TestCategoryInline(admin.StackedInline):
 
     model = TestCategory
     extra = 0
+    show_change_link = True
 
 
-add_inlines("accounts.Account", Test_ScoreInline, "test_results")
-add_inlines("accounts.Account", ModuleEnrollmentInline, "module_enrollments")
+add_inlines("accounts.Account", AccountTestScoreInline, "test_results")
+add_inlines("accounts.Account", AccountModuleEnrollmentInline, "module_enrollments")
 
 
 class GradebookColumnInline(admin.StackedInline):
@@ -185,6 +207,7 @@ class GradebookColumnInline(admin.StackedInline):
 
     model = GradebookColumn
     extra = 0
+    show_change_link = True
 
 
 @admin.register(Module)

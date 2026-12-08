@@ -37,7 +37,12 @@ markers_Q = models.Q(groups__name="Grader") | models.Q(is_staff=True) | models.Q
 
 logger = logging.getLogger(__name__)
 
-DEGREE_LEVEL = [("B", "Bachelors"), ("MB", "Integrated Masters"), ("PGT", "Taught Masters"), ("O", "Other")]
+DEGREE_LEVEL = [
+    ("B", "Bachelors"),
+    ("MB", "Integrated Masters"),
+    ("PGT", "Taught Masters"),
+    ("O", "Other"),
+]
 
 LEVEL_OF_STUDY = [
     (-1, "Not a student"),
@@ -125,12 +130,21 @@ class School(models.Model):
         return f"({self.code}) - {self.name}"
 
     def save(
-        self, force_insert=False, force_update=False, using=DEFAULT_DB_ALIAS, update_fields=None
+        self,
+        force_insert=False,
+        force_update=False,
+        using=DEFAULT_DB_ALIAS,
+        update_fields=None,
     ):  #  pylint: disable=arguments-differ
         if self.module_codes in ["", None]:
             self.module_codes = self.code
         self.module_codes = ",".join([x[:4].upper().strip() for x in self.module_codes.split(",")])
-        super().save(force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields)
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
     @classmethod
     def from_code(cls, code):
@@ -147,9 +161,21 @@ class Programme(models.Model):
 
     name = models.CharField(max_length=150, default="Unknown")
     code = models.CharField(max_length=15, primary_key=True)
-    school = models.ForeignKey(School, on_delete=models.SET_NULL, null=True, blank=True, related_name="programmes")
+    school = models.ForeignKey(
+        School,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="programmes",
+    )
     local = models.BooleanField(default=False, verbose_name="Parented by school")
-    level = models.CharField(max_length=10, choices=DEGREE_LEVEL, verbose_name="Degree Level", null=True, blank=True)
+    level = models.CharField(
+        max_length=10,
+        choices=DEGREE_LEVEL,
+        verbose_name="Degree Level",
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = [
@@ -178,7 +204,11 @@ class YearManager(models.Manager):
 class Year(models.Model):
     """Represent the year of study/level of a student."""
 
-    STATUS_VALS = {"UG": "Undergraduate", "PGT": "PostGraduate", "None": "Not a student"}
+    STATUS_VALS = {
+        "UG": "Undergraduate",
+        "PGT": "PostGraduate",
+        "None": "Not a student",
+    }
     objects = YearManager()
 
     name = models.CharField(max_length=20, null=False, blank=False)
@@ -215,7 +245,10 @@ class Account(AbstractUser):
 
     class Meta:
         ordering = ["last_name", "first_name"]
-        permissions = [("has_local", "Also has a local account"), ("is_local", "Is a local account")]
+        permissions = [
+            ("has_local", "Also has a local account"),
+            ("is_local", "Is a local account"),
+        ]
         indexes = [
             models.Index(fields=["number"]),
             models.Index(fields=["username"]),
@@ -229,14 +262,31 @@ class Account(AbstractUser):
 
     number = models.IntegerField(unique=True)
     title = models.CharField(max_length=20, blank=True, null=True)
-    programme = models.ForeignKey(Programme, on_delete=models.SET_NULL, blank=True, null=True, related_name="students")
+    programme = models.ForeignKey(
+        Programme,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="students",
+    )
     school = models.ForeignKey(School, on_delete=models.SET_NULL, null=True, blank=True, related_name="people")
     year = models.ForeignKey(
-        Year, on_delete=models.SET_NULL, blank=True, null=True, related_name="students", verbose_name="Year of Study"
+        Year,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="students",
+        verbose_name="Year of Study",
     )
     givenName = models.CharField(max_length=128, blank=True, null=True, verbose_name="MS account given name")
     registration_status = models.CharField(max_length=10, blank=True, null=True, default="")
-    section = models.ForeignKey("Section", on_delete=models.SET_NULL, blank=True, null=True, related_name="students")
+    section = models.ForeignKey(
+        "Section",
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="students",
+    )
     override_vitals = models.BooleanField(default=False, verbose_name="VITAL awards manually overridden")
     update_vitals = models.BooleanField(default=False, verbose_name="VITALs need an update")
     # Fields updated by celery tasks
@@ -351,12 +401,21 @@ class Account(AbstractUser):
         return colour(self.activity_score)
 
     def save(
-        self, force_insert=False, force_update=False, using=DEFAULT_DB_ALIAS, update_fields=None
+        self,
+        force_insert=False,
+        force_update=False,
+        using=DEFAULT_DB_ALIAS,
+        update_fields=None,
     ):  #  pylint: disable=arguments-differ
         """Set the school from the programme."""
         if getattr(self, "school", None) is None and getattr(self, "programme", None) is not None:
             self.school = self.programme.school
-        super().save(force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields)
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
 
 class Section(models.Model):

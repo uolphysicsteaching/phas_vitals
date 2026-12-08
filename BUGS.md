@@ -1,5 +1,36 @@
 # Known Bugs and Issues
 
+## Test settings cannot run Django checks with the production URL configuration
+
+**File:** `phas_vitals/settings/test.py`
+
+**Symptoms:**
+
+Running `DJANGO_SETTINGS_MODULE=phas_vitals.settings.test python manage.py test ...` fails before
+tests run with `LookupError: No installed app with label 'admin'`.
+
+**Root cause:**
+
+The test settings remove `django.contrib.admin`, while `phas_vitals.urls` always imports
+`admin.site.urls`.
+
+**Fix:**
+
+Either include `django.contrib.admin` in the test applications or use a test-only URL configuration
+that does not import the admin site.
+
+## Invalid cohort integer conversion raises an unexpected TypeError
+
+**Files:** `apps/accounts/models.py` (`Cohort.__int__`) and
+`apps/accounts/tests.py` (`TestCohort.test_cohort_int_with_invalid_format`).
+
+For a cohort with an invalid name, `Cohort.__int__` returns `None`. Python requires
+`__int__` to return an integer, so `int(cohort)` raises `TypeError` rather than returning
+`None` as the test expects. Reproduced with
+`python -m pytest apps/accounts/tests.py::TestCohort::test_cohort_int_with_invalid_format`.
+Define the intended invalid-name behaviour and update the method and test together;
+raising `ValueError` would give callers an explicit conversion error.
+
 ## Pre-existing test failures in `TestVITALAdminActions`
 
 **File:** `apps/vitals/tests.py` – class `TestVITALAdminActions`

@@ -500,7 +500,9 @@ class VITAL(models.Model):
         if not all_mappings:
             return 0
 
-        user_ids = list(users.values_list("pk", flat=True))
+        user_rows = list(users.values_list("pk", "override_vitals"))
+        user_ids = [user_id for user_id, _ in user_rows]
+        overridden_user_ids = {user_id for user_id, overridden in user_rows if overridden}
         if not user_ids:
             return 0
 
@@ -508,7 +510,7 @@ class VITAL(models.Model):
 
         # Fetch all relevant test results for all users in two bulk queries.
         passed_pairs = (
-            TestScore.objects.filter(
+            TestScore._base_manager.filter(
                 test__vitals_mappings__in=all_mappings,
                 user_id__in=user_ids,
                 passed=True,
@@ -517,7 +519,7 @@ class VITAL(models.Model):
             .distinct()
         )
         attempted_pairs = (
-            TestScore.objects.filter(
+            TestScore._base_manager.filter(
                 test__vitals_mappings__in=all_mappings,
                 user_id__in=user_ids,
             )
@@ -571,19 +573,26 @@ class VITAL(models.Model):
             return 0
 
         # Load existing VITAL_Result records for affected users in a single query.
-        existing = {r.user_id: r for r in VITAL_Result.objects.filter(vital=self, user_id__in=results_to_set.keys())}
+        existing = {
+            result.user_id: result
+            for result in VITAL_Result._base_manager.filter(vital=self, user_id__in=results_to_set.keys())
+        }
 
         to_create = []
         to_update = []
         for user_id, should_pass in results_to_set.items():
             if user_id in existing:
                 result = existing[user_id]
+                if not should_pass and (user_id in overridden_user_ids or result.locked):
+                    continue
                 if result.passed ^ should_pass:
                     if should_pass:
                         result.date_passed = now
                     result.passed = should_pass
                     to_update.append(result)
             else:
+                if not should_pass and user_id in overridden_user_ids:
+                    continue
                 to_create.append(
                     VITAL_Result(
                         vital=self,

@@ -1,7 +1,8 @@
 """Tests for meeting templates and records."""
 
 # Python imports
-from datetime import date
+from datetime import date, datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -9,6 +10,8 @@ from unittest.mock import patch
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.forms import modelformset_factory
+from django.template import Context, Engine
 from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
@@ -205,6 +208,88 @@ class EngagementSessionModuleTests(TestCase):
 
         self.assertEqual(list(queryset.values_list("student", flat=True)), [self.first_student.pk])
         self.assertFalse(Attendance.objects.filter(student=self.second_student, session=self.first_session).exists())
+
+    def test_submission_labels_the_attendance_selector_with_the_student_name(self):
+        """Keep the student name adjacent to its attendance selector in the dialog."""
+        attendance = Attendance.objects.create(
+            student=self.first_student,
+            session=self.first_session,
+            type=SessionType.TUTORIAL,
+        )
+        formset = modelformset_factory(Attendance, form=EngagementEntryForm, extra=0)(
+            queryset=Attendance.objects.filter(pk=attendance.pk)
+        )
+        template_source = (Path(__file__).parent / "templates/tutorial/forms/engagement_submission.html").read_text()
+        template = Engine(
+            libraries={"django_bootstrap5": "django_bootstrap5.templatetags.django_bootstrap5"}
+        ).from_string(template_source)
+        html = template.render(Context({"formset": formset, "url": "/tutorial/engagement/submit/test"}))
+
+        self.assertIn('class="attendance-submission-form"', html)
+        self.assertIn('class="col-auto attendance-student"', html)
+        self.assertIn(self.first_student.friendly_name, html)
+        self.assertIn('for="id_form-0-score"', html)
+        self.assertIn('name="form-0-id"', html)
+
+    def test_submission_redirects_after_saving_a_valid_formset(self):
+        """Redirect after a valid attendance submission so the modal can close."""
+        attendance = Attendance.objects.create(
+            student=self.first_student,
+            session=self.first_session,
+            type=SessionType.TUTORIAL,
+        )
+        score = next(value for value, _ in EngagementEntryForm(instance=attendance).fields["score"].choices if value)
+        request = RequestFactory().post(
+            "/",
+            data={
+                "form-TOTAL_FORMS": 1,
+                "form-INITIAL_FORMS": 1,
+                "form-MIN_NUM_FORMS": 0,
+                "form-MAX_NUM_FORMS": 1000,
+                "form-0-id": attendance.pk,
+                "form-0-score": score,
+            },
+        )
+        request.user = self.tutor
+
+        response = SubmitStudentEngagementView.as_view()(request, session=f"{self.group.pk}:{self.first_session.pk}")
+
+        self.assertEqual(response.status_code, 302)
+        attendance.refresh_from_db()
+        self.assertEqual(attendance.score, score)
+
+    @patch("tutorial.models.tz.now", return_value=datetime(2028, 1, 1, tzinfo=timezone.utc))
+    def test_recorded_is_complete_when_group_has_no_expected_sessions(self, _mock_now):
+        """Treat a group without module-specific sessions as having no missing records."""
+        student = Account.objects.create_user(username="unenrolled-student", number=993007)
+        group = Tutorial.objects.create(code="NO-SESSIONS", tutor=self.tutor, cohort=self.cohort)
+        TutorialAssignment.objects.create(tutorial=group, student=student)
+
+        self.assertEqual(group.expected_records, 0)
+        self.assertEqual(group.recorded, 100.0)
+        self.assertEqual(group.missing_records, {})
+
+    @patch("tutorial.models.tz.now", return_value=datetime(2028, 1, 1, tzinfo=timezone.utc))
+    def test_recorded_uses_only_enrolled_student_session_pairs(self, _mock_now):
+        """Calculate completion against the tutorial sessions each member is expected to attend."""
+        self.assertEqual(self.group.expected_records, 2)
+        self.assertEqual(self.group.recorded, 0.0)
+
+        Attendance.objects.create(
+            student=self.first_student,
+            session=self.first_session,
+            type=SessionType.TUTORIAL,
+            score=2,
+        )
+        self.assertEqual(self.group.recorded, 50.0)
+
+        Attendance.objects.create(
+            student=self.second_student,
+            session=self.second_session,
+            type=SessionType.TUTORIAL,
+            score=2,
+        )
+        self.assertEqual(self.group.recorded, 100.0)
 
     def test_unrelated_staff_cannot_create_or_read_foreign_group_attendance(self):
         """Block direct group/session URLs for staff without a role or tutee relationship."""

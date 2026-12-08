@@ -977,6 +977,11 @@ class Test(models.Model):
         for column in columns:
             column.update_grades()
 
+    def recalculate_result_pass_statuses(self):
+        """Recalculate each existing result against the current passing score."""
+        for result in self.results.all():
+            result.save()
+
     def add_attempt(self, student, mark, date=None, text=None):
         """Add a Test_Attempt, including Test_Score as necessary."""
         score, _ = self.results.get_or_create(user=student)
@@ -1129,6 +1134,12 @@ class GradebookColumn(models.Model):
 
     class Meta:
         ordering = ["test__module__code", "test__name", "priority"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("module", "gradebook_id"),
+                name="gradebookcolumn_unique_module_gradebook_id",
+            )
+        ]
 
     def __str__(self):
         """Refer to a column."""
@@ -1204,6 +1215,13 @@ class GradebookColumn(models.Model):
         """Return string representation a natural key."""
         return str(self)
 
+    def _normalise_attempt_status(self, status, score):
+        """Treat a present numerical grade as completed."""
+        has_grade = score is not None and (score != 0 or not self.test.ignore_zero)
+        if status == "NeedsGrading" and has_grade:
+            return "Completed"
+        return status
+
     def update_attempts(self):
         """Update the TestAttempts from this Gradebook column."""
         for data in self.current_json_entries:
@@ -1221,7 +1239,8 @@ class GradebookColumn(models.Model):
             except Test_Attempt.DoesNotExist:
                 attempt = Test_Attempt(test_entry=result, attempt_id=f'{self.test.test_id}+{data["id"]}')
             attempt.score = data.get("score", None)
-            attempt.status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+            source_status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+            attempt.status = self._normalise_attempt_status(source_status, attempt.score)
             attempt.created = pytz.utc.localize(data.get("created", datetime.now()))
             attempt.attempted = pytz.utc.localize(data.get("attemptDate", datetime.now()))
             attempt.modified = pytz.utc.localize(data.get("modified", datetime.now()))
@@ -1268,7 +1287,8 @@ class GradebookColumn(models.Model):
                         attempt_id=f'{self.test.test_id}_{result.id}_{data.get("lastRelevantDate",tz.now()).strftime("%Y%m%d_%H%M%S")}',
                     )
                 attempt.score = score
-                attempt.status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+                source_status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+                attempt.status = self._normalise_attempt_status(source_status, attempt.score)
                 attempt.created = pytz.utc.localize(data.get("created", datetime.now()))
                 attempt.attempted = pytz.utc.localize(data.get("attemptDate", datetime.now()))
                 attempt.modified = pytz.utc.localize(data.get("modified", datetime.now()))
@@ -1286,10 +1306,11 @@ class GradebookColumn(models.Model):
             tc.category_id: tc for tc in TestCategory.objects.filter(module=module).select_related("module")
         }
         for column_data in json_data:
-            column, _ = cls.objects.get_or_create(
-                gradebook_id=column_data["id"], name=column_data["name"], module=module
+            column, _ = cls.objects.update_or_create(
+                gradebook_id=column_data["id"],
+                module=module,
+                defaults={"name": column_data["name"]},
             )
-            column.module = module
             try:
                 column.category = category_map[column_data["gradebookCategoryId"]]
             except KeyError:

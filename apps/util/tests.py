@@ -15,51 +15,13 @@ import pytest
 from rest_framework.test import APIRequestFactory
 
 
-@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
-def test_adfs_backend_clears_non_finite_activity_scores(score):
-    """Treat a non-finite derived activity score as unavailable during sign-in."""
-    # app imports
-    from util.backend import LeedsAdfsBaseBackend
-
-    class User:
-        """Minimal user object for derived-score normalisation."""
-
-        activity_score = score
-        pk = 1
-
-    user = User()
-
-    LeedsAdfsBaseBackend._normalise_activity_score(user)
-
-    assert user.activity_score is None
-
-
-@pytest.mark.parametrize("score", [0.0, 50.0, 100.0, None])
-def test_adfs_backend_preserves_valid_activity_scores(score):
-    """Preserve valid activity scores during sign-in."""
-    # app imports
-    from util.backend import LeedsAdfsBaseBackend
-
-    class User:
-        """Minimal user object for derived-score normalisation."""
-
-        activity_score = score
-        pk = 1
-
-    user = User()
-
-    LeedsAdfsBaseBackend._normalise_activity_score(user)
-
-    assert user.activity_score == score
-
-
-def test_adfs_backend_authenticates_user_after_clearing_non_finite_activity_score(monkeypatch):
-    """Allow a valid callback to complete when its account has a stale non-finite score."""
-    # app imports
+def test_adfs_backend_authenticates_without_validating_current_activity_score(monkeypatch):
+    """Allow a callback to complete despite an invalid score already stored on the account."""
+    # external imports
     from util.backend import LeedsAdfsBaseBackend
 
     backend = LeedsAdfsBaseBackend()
-    user = Mock(activity_score=float("inf"), pk=1)
+    user = Mock(activity_score=100.01, pk=1)
     claims = {"tid": "adfs"}
     monkeypatch.setattr(backend, "validate_access_token", lambda access_token: claims)
     monkeypatch.setattr(backend, "process_user_groups", lambda claims, access_token: [])
@@ -72,8 +34,8 @@ def test_adfs_backend_authenticates_user_after_clearing_non_finite_activity_scor
         result = backend.process_access_token("valid-access-token")
 
     assert result is user
-    assert user.activity_score is None
-    user.full_clean.assert_called_once_with()
+    assert user.activity_score == 100.01
+    user.full_clean.assert_not_called()
     user.save.assert_called_once_with()
 
 

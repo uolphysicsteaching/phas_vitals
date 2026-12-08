@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple, Union
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import DEFAULT_DB_ALIAS, models, transaction
-from django.db.models import QuerySet
+from django.db.models import F, QuerySet
 from django.utils import timezone as tz
 from django.utils.functional import cached_property, classproperty
 from django.utils.html import format_html, strip_tags
@@ -148,43 +148,64 @@ class Tutorial(models.Model):
     @property
     def missing_records(self) -> Dict[str, List[Account]]:
         """Build a dictionary of missing tutorial records."""
-        if self.recorded_sessions == 1.0:  # No missing records
+        if self.recorded == 100.0:
             return {}
-        records = Attendance.objects.filter(
-            student__in=self.students.filter(is_active=True),
-            session__in=self.past_sessions,
-        ).exclude(score=None)
-        students = self.members
+        sessions = list(self.past_sessions)
+        students = list(self.members)
+        expected_records = set(
+            Session.objects.filter(
+                pk__in=[session.pk for session in sessions],
+                module__student_enrollments__student__in=students,
+            ).values_list("pk", "module__student_enrollments__student_id")
+        )
+        records = set(
+            Attendance.objects.filter(
+                student__in=students,
+                session__in=sessions,
+                student__module_enrollments__module=F("session__module"),
+            )
+            .exclude(score=None)
+            .values_list("student_id", "session_id")
+        )
         ret = {}
-        for session in self.past_sessions:
+        for session in sessions:
             for student in students:
-                if records.filter(student=student, session=session).count() == 0:
+                if (session.pk, student.pk) in expected_records and (student.pk, session.pk) not in records:
                     ret[str(session)] = ret.get(str(session), [])
                     ret[str(session)].append(student)
         return ret
+
+    @property
+    def expected_records(self) -> int:
+        """Return the number of past student-session records expected for this group."""
+        return self.past_sessions.filter(module__student_enrollments__student__in=self.members).count()
+
+    @property
+    def recorded_records(self) -> int:
+        """Return the number of expected tutorial records that have been completed."""
+        return (
+            Attendance.objects.filter(
+                student__in=self.members,
+                session__in=self.past_sessions,
+                student__module_enrollments__module=F("session__module"),
+            )
+            .exclude(score=None)
+            .count()
+        )
 
     @property
     def recorded_sessions(self) -> float:
         """Return the the average number of sessions recorded per member of the tutorial group currently active."""
         if self.numStudents == 0:
             return 1.0
-        return (
-            Attendance.objects.filter(
-                student__in=self.students.filter(is_active=True),
-                session__in=self.past_sessions,
-            )
-            .exclude(score=None)
-            .count()
-            / self.numStudents
-        )
+        return self.recorded_records / self.numStudents
 
     @property
     def recorded(self) -> float:
         """Return the % of recorded sessions."""
-        if (n := self.past_sessions.count()) > 0:
-            return np.round(100 * self.recorded_sessions / n, 1)
-        else:
+        if (expected_records := self.expected_records) == 0:
             return 100.0
+        return np.round(100 * self.recorded_records / expected_records, 1)
 
     @property
     def recorded_colour(self) -> str:

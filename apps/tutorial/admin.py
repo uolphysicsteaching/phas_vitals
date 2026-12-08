@@ -5,6 +5,7 @@ from io import StringIO
 # Django imports
 from django import forms
 from django.contrib.admin import (
+    ModelAdmin,
     RelatedOnlyFieldListFilter,
     SimpleListFilter,
     StackedInline,
@@ -168,6 +169,7 @@ class TutorialAdminInline(StackedInline):
     max_num = 2
     form = TutorialAdminInlineForm
     fk_name = "tutor"
+    show_change_link = True
 
 
 class TutorialAssignmentInline(StackedInline):
@@ -178,6 +180,7 @@ class TutorialAssignmentInline(StackedInline):
     verbose_name_plural = "Tutees"
     extra = 1
     form = TutorialAssignmentInlineForm
+    show_change_link = True
 
 
 class AltTutorialAssignmentInline(StackedInline):
@@ -187,6 +190,13 @@ class AltTutorialAssignmentInline(StackedInline):
     verbose_name = "Tutor"
     extra = 0
     form = AltTutorialAssignmentInlineForm
+    autocomplete_fields = ("tutorial",)
+    readonly_fields = ("student",)
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Load the tutorial and tutor used by the row label in one query."""
+        return super().get_queryset(request).select_related("student", "tutorial", "tutorial__tutor")
 
 
 add_inlines(Account, AltTutorialAssignmentInline, "tutorial_group_assignment")
@@ -313,6 +323,7 @@ class MeetingQuestionInline(StackedInline):
     model = MeetingQuestion
     extra = 1
     autocomplete_fields = ("question",)
+    show_change_link = True
 
 
 class AnswerInline(StackedInline):
@@ -321,6 +332,40 @@ class AnswerInline(StackedInline):
     model = Answer
     extra = 0
     autocomplete_fields = ("question",)
+    show_change_link = True
+
+
+@register(MeetingQuestion)
+class MeetingQuestionAdmin(ModelAdmin):
+    """Manage an ordered question linked to a meeting template."""
+
+    list_display = ("meeting", "position", "question")
+    list_filter = ("meeting",)
+    search_fields = ("meeting__name", "meeting__module__code", "question__text")
+    list_select_related = ("meeting", "meeting__module", "question")
+    autocomplete_fields = ("meeting", "question")
+
+
+@register(Answer)
+class AnswerAdmin(ModelAdmin):
+    """Manage an answer belonging to a submitted meeting record."""
+
+    list_display = ("attendance", "question")
+    list_filter = ("question__type",)
+    search_fields = (
+        "attendance__student__first_name",
+        "attendance__student__last_name",
+        "attendance__student__username",
+        "attendance__meeting__name",
+        "question__text",
+    )
+    list_select_related = (
+        "attendance",
+        "attendance__student",
+        "attendance__meeting",
+        "question",
+    )
+    autocomplete_fields = ("attendance", "question")
 
 
 @register(Question)

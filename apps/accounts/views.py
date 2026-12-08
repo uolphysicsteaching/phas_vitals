@@ -62,7 +62,12 @@ def pie_chart(data, colours):
     if any([x > 0 for x in data.values()]):
         fig, ax = plt.subplots()
         fig.set_figwidth(4.5)
-        _, texts = ax.pie(list(data.values()), labels=list(data.keys()), colors=colours, labeldistance=0.3)
+        _, texts = ax.pie(
+            list(data.values()),
+            labels=list(data.keys()),
+            colors=colours,
+            labeldistance=0.3,
+        )
         for text in texts:
             text.set_bbox({"facecolor": (1, 1, 1, 0.75), "edgecolor": (1, 1, 1, 0.25)})
         plt.tight_layout()
@@ -307,7 +312,8 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
         colours = []
         scores = self.user.engagement_scores()
         for (score, label, _), col in zip(
-            settings.TUTORIAL_MARKS, ["silver", "tomato", "springgreen", "mediumseagreen", "forestgreen"]
+            settings.TUTORIAL_MARKS,
+            ["silver", "tomato", "springgreen", "mediumseagreen", "forestgreen"],
         ):
             if count := scores[np.isclose(scores, score)].size:
                 data[label] = count
@@ -449,7 +455,9 @@ class CohortFilterActivityScoresView(IsSuperuserViewMixin, FormListView):
         if cat := TestCategory.objects.filter(module=data["module"], text__iexact=data["what"]).first():
 
             filtered_scores = SummaryScore.objects.filter(
-                student_id=OuterRef("pk"), category__text__iexact=data["what"], module=data["module"]
+                student_id=OuterRef("pk"),
+                category__text__iexact=data["what"],
+                module=data["module"],
             ).values("score")
 
             query_args = {"category": cat, f"score__{data['how']}": data["value"]}
@@ -664,7 +672,12 @@ class StudentRecordView(IsSuperuserViewMixin, FormView):
         return f"/accounts/detail/{self.user.number}/#dashboard"
 
 
-class DeactivateStudentView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin, ProcessMultipleFormsView):
+class DeactivateStudentView(
+    IsSuperuserViewMixin,
+    MultiFormMixin,
+    TemplateResponseMixin,
+    ProcessMultipleFormsView,
+):
     """View to locate a student recortd and then edit to set account activity flag."""
 
     form_classes = {"search": AllStudentSelectForm, "update": ToggleActiveForm}
@@ -708,7 +721,12 @@ class DeactivateStudentView(IsSuperuserViewMixin, MultiFormMixin, TemplateRespon
         return AllStudentSelectForm(**kwargs)
 
 
-class AwardVITALView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin, ProcessMultipleFormsView):
+class AwardVITALView(
+    IsSuperuserViewMixin,
+    MultiFormMixin,
+    TemplateResponseMixin,
+    ProcessMultipleFormsView,
+):
     """View to locate a student recortd and then edit to set account activity flag."""
 
     form_classes = {"search": AllStudentSelectForm, "update": ToggleVITALForm}

@@ -15,6 +15,95 @@ from tutorial.models import Tutorial, TutorialAssignment
 class TestUserResource(TestCase):
     """Test adaptive account imports."""
 
+    def test_year_import_accepts_numeric_levels_and_names(self):
+        """Resolve mixed numeric levels and year names through supported column headings."""
+        year = Year.objects.create(name="Second Year", status="UG", level=2)
+        for heading_index, heading in enumerate(("year", "Year", "Class", "Student_Year")):
+            dataset = Dataset(
+                *[
+                    [f"student-{heading}-{index}", 202000001 + heading_index * 10 + index, value]
+                    for index, value in enumerate((2, "2", "02", "Second Year", " Second Year "))
+                ],
+                headers=["username", "number", heading],
+            )
+
+            with self.subTest(heading=heading):
+                result = UserResource().import_data(dataset, dry_run=False, raise_errors=True)
+
+                assert not result.has_errors()
+                assert not result.has_validation_errors()
+                for row in dataset.dict:
+                    assert Account.objects.get(username=row["username"]).year == year
+
+    def test_csv_class_name_imports_as_account_year(self):
+        """Import a named Class using the column format of the supplied student CSV."""
+        Group.objects.create(name="Student")
+        year = Year.objects.create(name="Second Year", status="UG", level=2)
+        dataset = Dataset(
+            [
+                202000001,
+                "One, Student",
+                "student@leeds.ac.uk",
+                "",
+                "Second Year",
+                "RE",
+                "",
+                "",
+                "",
+                "202627",
+                "41881",
+                "",
+            ],
+            headers=[
+                "Student ID",
+                "Student Name",
+                "Email Address",
+                "Programme",
+                "Class",
+                "Registration Status",
+                "Disability",
+                "Confid Ind",
+                "Deceased Ind",
+                "Term",
+                "CRN",
+                "",
+            ],
+        )
+
+        result = UserResource().import_data(dataset, dry_run=False, raise_errors=True)
+
+        assert not result.has_errors()
+        assert not result.has_validation_errors()
+        student = Account.objects.get(username="student")
+        assert student.year == year
+        assert student.first_name == "Student"
+        assert student.last_name == "One"
+        assert student.groups.filter(name="Student").exists()
+
+    def test_year_widget_accepts_empty_values_and_foundation_level(self):
+        """Treat blanks as no year while retaining zero as a valid study level."""
+        year = Year.objects.create(name="Foundation Year", status="UG", level=0)
+        widget = UserResource().fields["year"].widget
+
+        for value in (None, "", " "):
+            with self.subTest(value=value):
+                assert widget.clean(value) is None
+        for value in (0, "0", "Foundation Year"):
+            with self.subTest(value=value):
+                assert widget.clean(value) == year
+
+    def test_unknown_year_rejects_account_import_row(self):
+        """Report unknown levels and names without saving the account."""
+        for value in ("Unknown Year", "99"):
+            dataset = Dataset(["student", 202000001, value], headers=["username", "number", "year"])
+
+            with self.subTest(value=value):
+                result = UserResource().import_data(dataset, dry_run=False, raise_errors=False)
+
+                assert result.has_validation_errors()
+                assert f"Year '{value}' could not be resolved" in str(result.invalid_rows[0].error)
+                assert not Account.objects.filter(username="student").exists()
+
     def test_banner_rows_create_programmes_accounts_and_module_enrolments(self):
         """Import full Banner rows, including enrolments on a parent and its sub-modules."""
         Group.objects.create(name="Student")
