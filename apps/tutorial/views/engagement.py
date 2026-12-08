@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Views to do with managing Student engagement with the tutorials."""
+
 # Django imports
 from django.core.exceptions import (
     ObjectDoesNotExist,
@@ -21,6 +22,7 @@ from accounts.models import Account, Cohort
 from accounts.views import StudentSummaryView
 from extra_views import ModelFormSetView
 from htmx_views.views import HTMXProcessMixin
+from minerva.access import scoped_students_for_user
 from util.forms import FileSelectForm
 from util.views import IsStaffViewMixin, IsSuperuserViewMixin, RedirectView
 
@@ -83,7 +85,6 @@ class TutorStudentEngagementSummary(IsStaffViewMixin, HTMXProcessMixin, FormMixi
         context["cohorts"] = Cohort.objects.all()
         context["semester"] = semester
         context["cohort"] = cohort
-        context["sessions"] = Session.objects.filter(cohort=cohort, semester=semester)
         if codes := self.request.GET.get("codes", False):
             codes = codes.split(",")
         elif "codes" not in self.request.GET:
@@ -95,8 +96,18 @@ class TutorStudentEngagementSummary(IsStaffViewMixin, HTMXProcessMixin, FormMixi
             context["group"] = ret
             if not self.request.user.is_superuser and self.request.user != ret.tutor:
                 raise PermissionDenied("Must be either the tutopr or a superuser to see this group.")
+            context["sessions"] = (
+                Session.objects.filter(
+                    cohort=cohort,
+                    semester=semester,
+                    module__student_enrollments__student__in=ret.members,
+                )
+                .select_related("module")
+                .distinct()
+            )
         else:
             context["group"] = None
+            context["sessions"] = Session.objects.none()
         if codes:
             context["next_code"] = codes.pop(0)
             context["codes"] = ",".join(codes)
@@ -137,16 +148,26 @@ class SubmitStudentEngagementView(IsStaffViewMixin, ModelFormSetView):
         session = Session.objects.get(pk=int(session))
         return f"/tutorial/engagement_view/{session.semester}/{session.cohort.name}"
 
-    def get_queryset(self):
-        """Get a query set, ensuring the Attendance objects exist."""
+    def get_eligible_students(self):
+        """Return session participants that the requesting staff member may manage."""
         group, session = self.kwargs["session"].split(":")
         session = Session.objects.get(pk=int(session))
         group = Tutorial.objects.get(pk=int(group))
-        for student in group.members.distinct():
+        eligible_students = group.members.filter(module_enrollments__module=session.module).distinct()
+        return session, eligible_students.filter(pk__in=scoped_students_for_user(self.request.user))
+
+    def get_queryset(self):
+        """Get a query set, ensuring the Attendance objects exist."""
+        session, eligible_students = self.get_eligible_students()
+        if not eligible_students.exists():
+            raise PermissionDenied("You may not manage attendance for this tutorial session.")
+        for student in eligible_students:
             _, _ = Attendance.objects.get_or_create(student=student, session=session, type=SessionType.TUTORIAL)
 
         ret = Attendance.objects.filter(
-            session=session, student__tutorial_group=group, student__is_active=True, type=SessionType.TUTORIAL
+            session=session,
+            student__in=eligible_students,
+            type=SessionType.TUTORIAL,
         )
         return ret
 
@@ -159,14 +180,19 @@ class SubmitStudentEngagementView(IsStaffViewMixin, ModelFormSetView):
             "can_delete": False,
             "form": self.form_class,
         }
-        group, session = self.kwargs["session"].split(":")
-        session = Session.objects.get(pk=int(session))
-        group = Tutorial.objects.get(pk=int(group))
-        qs = Attendance.objects.filter(
-            session=session, student__tutorial_group=group, student__is_active=True, type=SessionType.TUTORIAL
-        )
-        ret["extra"] = max(0, group.members.count() - qs.all().count())
+        session, eligible_students = self.get_eligible_students()
+        if not eligible_students.exists():
+            raise PermissionDenied("You may not manage attendance for this tutorial session.")
+        qs = Attendance.objects.filter(session=session, student__in=eligible_students, type=SessionType.TUTORIAL)
+        ret["extra"] = max(0, eligible_students.count() - qs.count())
         return ret
+
+    def formset_valid(self, formset):
+        """Save only attendance records in the authorised formset queryset."""
+        allowed_attendance_ids = set(self.get_queryset().values_list("pk", flat=True))
+        if any(form.instance.pk not in allowed_attendance_ids for form in formset.initial_forms):
+            raise PermissionDenied("You may not manage attendance outside this tutorial session.")
+        return super().formset_valid(formset)
 
 
 class AdminEngagementSummaryView(TutorStudentEngagementSummary):

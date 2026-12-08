@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
 """Celery taks for the minerva app."""
+
 # Python imports
 import logging
+from collections import defaultdict
 from datetime import datetime, time
 from functools import partial
+from traceback import format_exc
 
 # Django imports
+from django.db.models import F, Prefetch, Q
 from django.utils import timezone as tz
 
 # external imports
@@ -20,11 +24,10 @@ from minerva.models import Module
 
 # app imports
 from eps_success import celery_app
-from eps_success.tasks import PHASTask
 
 # app imports
 from . import json
-from .models import GradebookColumn, SummaryScore, TestCategory
+from .models import GradebookColumn, SummaryScore, Test, TestCategory
 
 logger = logging.getLogger("celery_tasks")
 
@@ -35,39 +38,58 @@ update_all_users = celery_app.signature("accounts.tasks.update_all_users")
 def import_module_list():
     """Periodic task to update the list of modules we're reading."""
     mod_list = [x for x in json.get_blob_list() if x.endswith("Course.json")]
-    for mod_json in mod_list:
-        data = json.get_blob_by_name(mod_json)[0]
-        year, crn, code = data["courseId"].split("_")
-        year = Cohort.objects.get(name=year)
+    module_data = [json.get_blob_by_name(mod_json)[0] for mod_json in mod_list]
+    years_by_crn = defaultdict(set)
+    for data in module_data:
+        year_name, crn, _ = data["courseId"].split("_")
+        years_by_crn[crn].add(year_name)
+    conflicting_crns = {crn: years for crn, years in years_by_crn.items() if len(years) > 1}
+    if conflicting_crns:
+        conflicts = ", ".join(f"{crn}: {', '.join(sorted(years))}" for crn, years in sorted(conflicting_crns.items()))
+        raise ValueError(f"Module list contains CRNs in multiple academic years ({conflicts}); no modules updated.")
+
+    for data in module_data:
+        year_name, crn, code = data["courseId"].split("_")
+        year = Cohort.objects.get(name=year_name)
         school = School.from_code(code[:4])
-        crn = data["courseId"].split("_")[1]
         name = " ".join(data["name"].split(" ")[1:-1])
-        mod, _ = Module.objects.get_or_create(uuid=data["uuid"], courseId=crn, year=year, code=code)
+        mod, created = Module.objects.get_or_create(
+            code=code,
+            exam_code=1,
+            defaults={"uuid": data["uuid"], "courseId": crn, "year": year},
+        )
+        if created or not mod.student_enrollments.filter(locked=False).exists():
+            mod.uuid = data["uuid"]
+            mod.year = year
         mod.name = name
+        mod.courseId = crn
         mod.school = school
+        if mod.sub_modules:
+            mod.sub_modules.all().update(year=year)
         mod.level = int(mod.code[4])
         mod.semester = int(data["name"].split(" ")[0][-2])
         mod.save()
+        if mod.year_id != year_name:
+            logger.warning(
+                "Not importing new-year data for %s because it still has unlocked enrolments.",
+                mod,
+            )
+            continue
         mod.update_from_json(categories=True, tests=True, enrollments=True, columns=True, grades=True)
 
 
 @shared_task
 def import_gradebook():
-    """Import a spreadsheet of the full Minerva gradebook download."""
+    """Update the module marks and VITALs from json for all modules."""
     logger.debug("Running gradebook import")
     # Really do stuff
     imported_modules = []
-    for module in Module.objects.all():
+    bad_modules = []
+    for module in Module.objects.select_related("year", "school").all():
+
         logger.debug(f"Attempting to import {module.key}")
         if not module.data_ready:
             logger.debug(f"Module {module.key} data not ready or not being recorded.")
-            continue
-        TestCategory.update_from_json(module)
-        logger.debug(f"Cleaning up dead columns and creating new ones.")
-        module.remove_columns_not_in_json()
-        try:
-            GradebookColumn.create_or_update_from_json(module)
-        except OSError:  # Probably no JSON File
             continue
         try:
             if (
@@ -77,14 +99,73 @@ def import_gradebook():
                 logger.info(f"Failed import for {module.name}")
             else:
                 imported_modules.append(module.key)
-                config.LAST_MINERVA_UPDATE = module.json_updated
                 logger.debug(f"Imported {module.key} {module.json_updated}")
-        except Exception as error:
-            raise RuntimeError(f"Issues processing json for {module=}") from error
+        except Exception:
+            bad_modules.append(f"Issues processing json for {module=} - {format_exc()}")
+            logger.exception("Failed to import Minerva module %s.", module)
 
-    logger.debug("Updated constance.config")
     update_all_users.delay()
+    if bad_modules:
+        return bad_modules
+    logger.debug("Updated constance.config")
+    for module in Module.objects.select_related("year", "school").all():
+        try:
+            config.LAST_MINERVA_UPDATE = module.json_updated
+            logger.debug("Updated constance.config")
+            break
+        except Exception:
+            logger.debug("Failed to update constance.config from %s", module.key, exc_info=True)
+    else:
+        logger.debug("Failed to updated constance.config")
     return imported_modules
+
+
+@shared_task
+def import_one_module(module_pk):
+    """Update a single module from JSON."""
+    logger.debug("Running gradebook import")
+    # Really do stuff
+    imported_modules = []
+    bad_modules = []
+    module = Module.objects.select_related("year", "school").get(pk=module_pk)
+
+    logger.debug(f"Attempting to import {module.key}")
+    if not module.data_ready:
+        logger.debug(f"Module {module.key} data not ready or not being recorded.")
+        return False
+    try:
+        if module.update_from_json(categories=True, tests=True, enrollments=True, columns=True, grades=True) is None:
+            logger.info(f"Failed import for {module.name}")
+        else:
+            imported_modules.append(module.key)
+            logger.debug(f"Imported {module.key} {module.json_updated}")
+    except Exception:
+        bad_modules.append(f"Issues processing json for {module=} - {format_exc()}")
+        logger.exception("Failed to import Minerva module %s.", module)
+
+    if bad_modules:
+        return bad_modules
+    return imported_modules
+
+
+@shared_task()
+def rebuild_one_test(test_pk):
+    """Rebuild the results and VITALs for one test."""
+    test = (
+        Test.objects.filter(pk=test_pk)
+        .prefetch_related(
+            Prefetch(
+                "columns",
+                queryset=GradebookColumn.objects.order_by("priority"),
+                to_attr="_ordered_columns",
+            )
+        )
+        .first()
+    )
+    test.grades_from_columns(columns=test._ordered_columns)
+    test.attempts_from_columns(columns=test._ordered_columns)
+    test.recalculate_result_pass_statuses()
+    return f"Updated test results for {test.name}"
 
 
 @shared_task()
@@ -92,7 +173,6 @@ def take_time_series():
     """Load DataFrames and add new row for the current date."""
     date = datetime.combine(tz.now().date(), time(0, 0, 0))
     for category in TestCategory.objects.filter(dashboard_plot=True):
-        module = category.module
         data = SummaryScore.objects.filter(category=category)
         if category.xlsx.exists():
             df = pd.read_excel(category.xlsx).set_index("Date")
@@ -138,7 +218,6 @@ def _animate(frame, axes, data, legend):
 def make_gifs():
     """Create an animated gif from the activity data."""
     for category in TestCategory.objects.filter(dashboard_plot=True):
-        module = category.module
         if not (category.xlsx).exists():
             continue
         data = pd.read_excel(category.xlsx).set_index("Date")

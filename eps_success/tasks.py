@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Configure celery for eps_success."""
+
 # Python imports
 import functools
 import os

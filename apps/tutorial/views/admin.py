@@ -25,7 +25,7 @@ from util.forms import FileSelectForm
 from util.views import IsStaffViewMixin, IsSuperuserViewMixin
 
 # app imports
-from ..models import Meeting, Tutorial, TutorialAssignment, students_Q
+from ..models import Meeting, Session, Tutorial, TutorialAssignment, students_Q
 from ..tables import BaseTable, MarkColumn
 
 
@@ -75,7 +75,9 @@ class MeetingsSummary(IsSuperuserViewMixin, FormMixin, SingleTableView):
         meetings = Meeting.objects.all()
         cohort = self.kwargs.get("cohort", "")
         try:
-            meetings = meetings.filter(cohort=Cohort.objects.get(name=cohort))
+            cohort = Cohort.objects.get(name=cohort)
+            students = TutorialAssignment.objects.filter(tutorial__cohort=cohort).values_list("student_id", flat=True)
+            meetings = meetings.filter(module__student_enrollments__student_id__in=students).distinct()
         except ObjectDoesNotExist:
             pass
         attrs = OrderedDict()
@@ -107,14 +109,34 @@ class MeetingsSummary(IsSuperuserViewMixin, FormMixin, SingleTableView):
         except (ObjectDoesNotExist, MultipleObjectsReturned):
             cohort = None
         students = Account.objects.filter(students_Q).prefetch_related(
-            "tutorial_group_assignment__tutorial", "tutorial_group_assignment__tutorial__tutor"
+            "tutorial_group_assignment__tutorial",
+            "tutorial_group_assignment__tutorial__tutor",
+            "meeting_records__meeting",
         )
         meetings = Meeting.objects.all()
         if cohort:
-            meetings = meetings.filter(cohort=cohort)
-            students = students.filter(cohort=cohort).prefetch_related("marksheets")
+            students = (
+                students.filter(tutorial_group__cohort=cohort)
+                .distinct()
+                .prefetch_related("marksheets", "module_enrollments")
+            )
+            meetings = meetings.filter(module__student_enrollments__student__in=students).distinct()
+        meetings = list(meetings)
+        meeting_status = {}
+        for meeting in meetings:
+            due_session = (
+                Session.objects.filter(
+                    cohort=cohort,
+                    semester=meeting.due_semester,
+                    week=meeting.due_week,
+                )
+                .order_by("end")
+                .last()
+            )
+            meeting_status[meeting.pk] = None if due_session and due_session.end > tz.now().date() else False
         table = []
         for student in students:
+            enrolled_module_ids = {enrolment.module_id for enrolment in student.module_enrollments.all()}
             record = dict(
                 [
                     ("student", "Unknown"),
@@ -122,13 +144,14 @@ class MeetingsSummary(IsSuperuserViewMixin, FormMixin, SingleTableView):
                 ]
             )
             for meeting in meetings:
-                record[meeting.slug] = None if meeting.due_date > tz.now().date() else False
+                record[meeting.slug] = meeting_status[meeting.pk] if meeting.module_id in enrolled_module_ids else None
             record["student"] = format_html('<a href="/accounts/staff_view/{}">{}</a>', student.username, student)
             if hasattr(student, "tutorial_group") and student.tutorial_group.first():
                 record["tutor"] = student.tutorial_group.first().tutor.initials
+            student_meetings = {attendance.meeting_id: attendance for attendance in student.meeting_records.all()}
             for meeting in meetings:
-                if meeting in student.meetings.all():
-                    record[meeting.slug] = "<img src='/static/admin/img/icon-yes.svg' alt='Yes'/>"
+                if meeting.pk in student_meetings:
+                    record[meeting.slug] = student_meetings[meeting.pk].get_status_display()
             table.append(record)
         return table
 

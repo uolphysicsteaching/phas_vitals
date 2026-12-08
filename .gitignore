@@ -26,3 +26,6 @@ coverage_html
 
 # Spyder project files
 .spyproject
+
+# Site-specific API encryption key.
+/run/API_ENCRYPTION.key

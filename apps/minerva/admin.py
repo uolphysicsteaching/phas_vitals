@@ -7,8 +7,11 @@ import logging
 from django.contrib import admin, messages
 from django.contrib.flatpages.admin import FlatPageAdmin
 from django.contrib.flatpages.models import FlatPage
+from django.db import transaction
+from django.db.models import F, Prefetch, Q
 from django.http import HttpResponse
 from django.urls import reverse
+from django.utils import timezone as tz
 
 # external imports
 import pandas as pd
@@ -21,7 +24,11 @@ from tinymce.widgets import TinyMCE
 from util.admin import add_inlines
 
 # app imports
-from .forms import GradebookColumnForm, Test_ScoreForm
+from .forms import (
+    GradebookColumnChangeListForm,
+    GradebookColumnForm,
+    Test_ScoreForm,
+)
 from .models import (
     GradebookColumn,
     Module,
@@ -42,27 +49,42 @@ from .resource import (
     TestCategoryResource,
     TestResource,
 )
+from .tasks import rebuild_one_test
 
 # Register your models here.
 logger = logging.getLogger("celery_tasks")
 
 
-class ModuleListFilter(admin.SimpleListFilter):
-    """Filter for selecting modules by their code."""
+def ModuleListFilter(subfield=None):
+    """Construct a module filter on demand."""
+    title = f"{subfield.title()} Module" if subfield else "Module"
+    parameter = f"{subfield}_module" if subfield else "module"
 
-    title = "Module"
-    parameter_name = "module"
+    class _ModuleListFilter(admin.SimpleListFilter):
+        """Filter for selecting modules by their code."""
 
-    def lookups(self, request, model_admin):
-        """Lookup Module lists."""
-        return [(x.code, str(x)) for x in Module.objects.all().order_by("code")]
+        def lookups(self, request, model_admin):
+            """Lookup Module lists.
 
-    def queryset(self, request, queryset):
-        """Get the module by code."""
-        if self.value():
-            if "module" in [field.name for field in queryset.model._meta.get_fields()]:
-                queryset = queryset.filter(module__code=self.value())
-        return queryset
+            Returns:
+                (list of tuples): A list of (code, display_string) tuples for module options.
+            """
+            return [(mod.code, str(mod)) for mod in Module.objects.all().order_by("code", "exam_code")]
+
+        def queryset(self, request, queryset):
+            """Get the module by code."""
+            if self.value():
+                if self.subfield:
+                    query = {f"{self.subfield}__module__code": self.value()}
+                else:
+                    query = {"module__code": self.value()}
+                queryset = queryset.filter(**query)
+            return queryset
+
+    _ModuleListFilter.title = title
+    _ModuleListFilter.parameter_name = parameter
+    _ModuleListFilter.subfield = subfield
+    return _ModuleListFilter
 
 
 class TestCategoryFilter(admin.SimpleListFilter):
@@ -82,7 +104,7 @@ class TestCategoryFilter(admin.SimpleListFilter):
             if queryset.model is GradebookColumn:
                 queryset = queryset.filter(category__text=self.value())
             elif queryset.model is Test:
-                queryset = queryset.filter(columns__category__text=self.value())
+                queryset = queryset.filter(columns__category__text=self.value()).distinct()
             else:
                 raise TypeError("Unknown queryset model {queryset.model}")
 
@@ -113,6 +135,18 @@ class Test_ScoreInline(admin.StackedInline):
     fields = ["user", "test", "score", "passed"]
     extra = 0
     form = Test_ScoreForm
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Load score identities with the inline instead of once per rendered row."""
+        return super().get_queryset(request).select_related("user", "test", "test__module")
+
+
+class AccountTestScoreInline(Test_ScoreInline):
+    """Display immutable score identities efficiently on an account page."""
+
+    fk_name = "user"
+    readonly_fields = ("user", "test")
 
 
 class Test_AttemptInline(admin.StackedInline):
@@ -120,6 +154,7 @@ class Test_AttemptInline(admin.StackedInline):
 
     model = Test_Attempt
     extra = 0
+    show_change_link = True
     fieldsets = (
         (
             "Basic Details",
@@ -135,11 +170,24 @@ class Test_AttemptInline(admin.StackedInline):
     )
 
 
-class ModuleEnrollmentInline(admin.StackedInline):
+class ModuleEnrollmentInline(admin.TabularInline):
     """Inline admin for module enrollments."""
 
     model = ModuleEnrollment
     extra = 0
+    autocomplete_fields = ("student",)
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Return an optimised queryset with select_related to avoid N+1 queries."""
+        return super().get_queryset(request).select_related("module", "student", "status")
+
+
+class AccountModuleEnrollmentInline(ModuleEnrollmentInline):
+    """Use compact related-object selectors for enrolments on an account page."""
+
+    fk_name = "student"
+    autocomplete_fields = ("module", "status")
 
 
 class TestCategoryInline(admin.StackedInline):
@@ -147,10 +195,11 @@ class TestCategoryInline(admin.StackedInline):
 
     model = TestCategory
     extra = 0
+    show_change_link = True
 
 
-add_inlines("accounts.Account", Test_ScoreInline, "test_results")
-add_inlines("accounts.Account", ModuleEnrollmentInline, "module_enrollments")
+add_inlines("accounts.Account", AccountTestScoreInline, "test_results")
+add_inlines("accounts.Account", AccountModuleEnrollmentInline, "module_enrollments")
 
 
 class GradebookColumnInline(admin.StackedInline):
@@ -158,16 +207,20 @@ class GradebookColumnInline(admin.StackedInline):
 
     model = GradebookColumn
     extra = 0
+    show_change_link = True
 
 
 @admin.register(Module)
 class ModuleAdmin(ImportExportModelAdmin):
     """Admin Class for Module objects."""
 
+    ordering = ("code", "exam_code")
     list_display = ("id", "year", "code", "courseId", "name")
     list_filter = list_display
     search_fields = ["name", "description", "module__year"]
-    iniines = [
+    list_select_related = ("year",)
+    autocomplete_fields = ("year", "school", "module_leader", "team_members", "parent_module", "updater")
+    inlines = [
         ModuleEnrollmentInline,
     ]
     actions = [
@@ -223,8 +276,10 @@ class ModuleAdmin(ImportExportModelAdmin):
             request: The HTTP request object.
             queryset: The queryset of selected modules.
         """
+        count = queryset.count()
         for module in queryset.all():
             module.update_from_json(categories=True, grades=False)
+        self.message_user(request, f"Updated categories for {count} module(s).", messages.SUCCESS)
 
     @admin.action(description="Update the Grades for module")
     def update_grades(self, request, queryset):
@@ -234,8 +289,10 @@ class ModuleAdmin(ImportExportModelAdmin):
             request: The HTTP request object.
             queryset: The queryset of selected modules.
         """
+        count = queryset.count()
         for module in queryset.all():
             module.update_from_json(grades=True)
+        self.message_user(request, f"Updated grades for {count} module(s).", messages.SUCCESS)
 
     @admin.action(description="Update the enrollments for module")
     def update_enrollments(self, request, queryset):
@@ -245,8 +302,10 @@ class ModuleAdmin(ImportExportModelAdmin):
             request: The HTTP request object.
             queryset: The queryset of selected modules.
         """
+        count = queryset.count()
         for module in queryset.all():
             module.update_from_json(enrollments=True, grades=False)
+        self.message_user(request, f"Updated enrollments for {count} module(s).", messages.SUCCESS)
 
     @admin.action(description="Update Tests for module")
     def update_tests(self, request, queryset):
@@ -256,14 +315,18 @@ class ModuleAdmin(ImportExportModelAdmin):
             request: The HTTP request object.
             queryset: The queryset of selected modules.
         """
+        count = queryset.count()
         for module in queryset.all():
             module.update_from_json(tests=True, grades=False)
+        self.message_user(request, f"Updated tests for {count} module(s).", messages.SUCCESS)
 
     @admin.action(description="Update Gradescope Columns for module")
     def update_columns(self, request, queryset):
         """Call the GradescopoeColumns generation from json method for the selected module."""
+        count = queryset.count()
         for module in queryset.all():
             module.update_from_json(columns=True, grades=False)
+        self.message_user(request, f"Updated Gradescope columns for {count} module(s).", messages.SUCCESS)
 
     @admin.action(description="Full update of categories, columns, tests and grades for Module")
     def update_all(self, request, queryset):
@@ -273,8 +336,15 @@ class ModuleAdmin(ImportExportModelAdmin):
             request: The HTTP request object.
             queryset: The queryset of selected modules.
         """
+        count = queryset.count()
+        done = []
         for module in queryset.all():
-            module.update_from_json(tests=True, grades=True, columns=True, categories=True, enrollments=True)
+            import_one_module.delay(module.pk)
+            done.append(str(module))
+        self.message_user(request, f"Requested full update for {','.join(done)}.", messages.SUCCESS)
+        self.message_user(
+            request, "Once jobs have run, run the Update All Users Task to rebuild VITALs", messages.SUCCESS
+        )
 
     @admin.action(description="Generate Tests-VITAL mapping for module")
     def mapping_export(self, request, queryset):
@@ -322,7 +392,7 @@ class TestAdmin(ImportExportModelAdmin):
         "grading_due",
         "release_date",
         "recommended_date",
-        "grading_attemptsAllowed",
+        "locked",
     )
     list_editable = [
         "score_possible",
@@ -330,15 +400,11 @@ class TestAdmin(ImportExportModelAdmin):
         "grading_due",
         "release_date",
         "recommended_date",
+        "locked",
     ]
-    list_filter = (
-        ModuleListFilter,
-        TestCategoryFilter,
-        "grading_due",
-        "release_date",
-        "recommended_date",
-    )
+    list_filter = (ModuleListFilter(), TestCategoryFilter, "grading_due", "release_date", "recommended_date", "locked")
     search_fields = ["name", "module__name", "module__year__name", "category__text"]
+    list_select_related = ("module", "category")
     inlines = [
         GradebookColumnInline,
         Test_ScoreInline,
@@ -355,6 +421,7 @@ class TestAdmin(ImportExportModelAdmin):
                     (
                         "category",
                         "name",
+                        "locked",
                     ),
                     "description",
                     ("score_possible", "passing_score", "suppress_numerical_score"),
@@ -375,19 +442,54 @@ class TestAdmin(ImportExportModelAdmin):
             },
         ),
     )
-    actions = ["update_dates"]
+    actions = ["update_dates", "clear_test_results", "update_test_results"]
 
     @admin.action(description="Update dates for current cohort.")
     def update_dates(self, request, queryset):
         """Increment all test dates for the current year."""
+        updated = 0
         for obj in queryset.all():
             try:
                 obj.release_date = TermDate.next_year(obj.release_date, Cohort.current).datetime
                 obj.recommended_date = TermDate.next_year(obj.recommended_date, cohort=Cohort.current).datetime
                 obj.grading_due = TermDate.next_year(obj.grading_due, cohort=Cohort.current).datetime
                 obj.save()
+                updated += 1
             except ValueError:
                 pass
+        self.message_user(request, f"Updated dates for {updated} test(s).", messages.SUCCESS)
+
+    @admin.action(description="Update test results from json.")
+    def update_test_results(self, request, queryset):
+        """Update the test results for this tests.
+
+        Notes:
+            This should then be followed with a call to update the users records to award VITALs etc.
+        """
+
+        tests_qs = queryset.prefetch_related(
+            Prefetch(
+                "columns",
+                queryset=GradebookColumn.objects.order_by("priority"),
+                to_attr="_ordered_columns",
+            )
+        )
+        for test in tests_qs:
+            rebuild_one_test.delay(test.pk)
+            self.message_user(request, f"Update test results for {test.name} requested", messages.SUCCESS)
+        self.message_user(request, "Run update all users background task to update VITALs now", messages.SUCCESS)
+
+    @admin.action(description="Clear test results.")
+    def clear_test_results(self, request, queryset):
+        """Delete all the test results for this tests.
+
+        Notes:
+            In general this will not be a permanent effect as the next update will likely regenerate test results.
+        """
+        count = queryset.count()
+        for obj in queryset.all():
+            obj.results.all().delete()
+        self.message_user(request, f"Cleared test results for {count} test(s).", messages.SUCCESS)
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -404,9 +506,10 @@ class TestCategoryAdmin(SortableAdminMixin, ImportExportModelAdmin):
 
     list_display = ["module", "text", "in_dashboard", "dashboard_plot", "label", "search", "weighting"]
     list_display_links = ["text"]
-    list_filter = [ModuleListFilter, "text", "in_dashboard", "dashboard_plot"]
+    list_filter = [ModuleListFilter(), "text", "in_dashboard", "dashboard_plot"]
     search_fields = ["module__name", "module__code", "text", "label"]
     list_editable = ["in_dashboard", "dashboard_plot", "label", "weighting"]
+    list_select_related = ("module",)
     readonly_fields = ["module", "text", "category_id"]
 
     def get_export_resource_class(self):
@@ -425,7 +528,7 @@ class GradebookColumnAdmin(ImportExportModelAdmin):
     form = GradebookColumnForm
 
     list_display = ("gradebook_id", "name", "module", "test", "category", "priority")
-    list_filter = ["test", ModuleListFilter, TestCategoryFilter]
+    list_filter = ["test", ModuleListFilter(), TestCategoryFilter]
     search_fields = [
         "gradebook_id",
         "name",
@@ -436,6 +539,24 @@ class GradebookColumnAdmin(ImportExportModelAdmin):
         "category__text",
     ]
     list_editable = ["test", "priority"]
+    list_select_related = ("module", "test", "category")
+
+    def get_changelist_form(self, request, **kwargs):
+        """Return a form for the changelist with module-filtered Test choices.
+
+        Args:
+            request (HttpRequest):
+                The current HTTP request.
+
+        Keyword Parameters:
+            **kwargs: Additional keyword arguments (unused).
+
+        Returns:
+            (GradebookColumnChangeListForm):
+                The form class that limits the ``test`` dropdown to tests belonging
+                to the same module as each row's :class:`GradebookColumn` instance.
+        """
+        return GradebookColumnChangeListForm
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -465,6 +586,7 @@ class Test_ScoreAdmin(ImportExportModelAdmin):
         "passed",
     )
     search_fields = ["user__last_name", "user__username", "test__name", "test__module__name"]
+    list_select_related = ("user", "test", "test__module")
     inlines = [
         Test_AttemptInline,
     ]
@@ -515,6 +637,7 @@ class Test_AtemptAdmin(ImportExportModelAdmin):
         "test_entry__test__name",
         "test_entry__test__module__name",
     ]
+    list_select_related = ("test_entry", "test_entry__user", "test_entry__test", "test_entry__test__module")
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -546,18 +669,43 @@ class StatusCodeAdmin(ImportExportModelAdmin):
 class ModuleEnrollmentAdmin(ImportExportModelAdmin):
     """Admin interface for ModuleEnrollment objects."""
 
-    list_display = ("module", "student", "status")
-    list_editable = ("status",)
-    list_filter = (ModuleListFilter, StudentListFilter, "status")
+    actions = ("pass_all_vitals",)
+    list_display = ("module", "student", "status", "locked")
+    list_editable = ("status", "locked")
+    list_filter = (ModuleListFilter(), StudentListFilter, "status", "locked")
     search_fields = [
         "module__name",
         "module__code",
         "student__last_name",
         "student__first_name",
+        "student__number",
         "student__username",
         "status__code",
         "status__explanation",
     ]
+    list_select_related = ("module", "student", "status")
+
+    @admin.action(description="Pass and lock all VITALs for selected enrolments")
+    def pass_all_vitals(self, request, queryset):
+        """Pass and lock every VITAL belonging to each selected enrolment's module.
+
+        Args:
+            request: The HTTP request object.
+            queryset: The selected module enrolments.
+        """
+        now = tz.now()
+        result_count = 0
+        enrolments = queryset.select_related("student", "module").prefetch_related("module__VITALS")
+
+        with transaction.atomic():
+            for enrolment in enrolments:
+                result_count += enrolment.pass_all_vitals(locked_by=request.user, date_passed=now)
+
+        self.message_user(
+            request,
+            f"Passed and locked {result_count} VITAL result(s) for {len(enrolments)} module enrolment(s).",
+            messages.SUCCESS,
+        )
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""

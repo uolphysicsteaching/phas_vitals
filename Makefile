@@ -23,18 +23,13 @@ _commit: spell isort black djhtml check
 	git push origin
 
 restart:
-	sudo systemctl restart eps-success
-	sudo systemctl restart celery_eps_success
-	sudo systemctl restart celery_beat_eps_success
+	sudo systemctl restart eps_success
+	sudo systemctl restart eps_success_celery
+	sudo systemctl restart eps_success_celery_beat
 
 stop:
-	sudo systemctl stop eps-success
-	sudo systemctl stop celery_eps_success
-	sudo systemctl stop celery_beat_eps_success
-
-stop:
-	sudo systemctl stop gunicorn
-	sudo systemctl stop celery
-	sudo systemctl stop celery_beat
+	sudo systemctl stop eps_success
+	sudo systemctl stop eps_success_celery
+	sudo systemctl stop eps_success_celery_beat
 
 FORCE:

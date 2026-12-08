@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Settings for the util app."""
+
 # Python imports
 from datetime import datetime
 

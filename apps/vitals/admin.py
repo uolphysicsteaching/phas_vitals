@@ -2,16 +2,13 @@
 import logging
 
 # Django imports
-from django.contrib import admin
+from django.contrib import admin, messages
 
 # external imports
 from accounts.admin import StudentListFilter
-from accounts.models import Account
 from import_export.admin import ImportExportModelAdmin
-from util.admin import add_action, add_inlines
-
-# app imports
-from eps_success import celery_app
+from minerva.admin import ModuleListFilter
+from util.admin import add_inlines
 
 # app imports
 from .forms import VITAL_ResultForm, VITAL_Test_MapForm, VITALForm
@@ -36,9 +33,13 @@ class VITALListFilter(admin.SimpleListFilter):
     parameter_name = "VITAL"
 
     def lookups(self, request, model_admin):
-        """Return a sorted list of student names."""
-        res = VITAL.objects.all().order_by("VITAL_ID")
-        return tuple([(vital.VITAL_ID, str(vital)) for vital in res.all()])
+        """Return a sorted list of VITAL options.
+
+        Returns:
+            (tuple): A tuple of (VITAL_ID, display_string) tuples for VITAL options.
+        """
+        vital_data = VITAL.objects.all().order_by("VITAL_ID").values_list("VITAL_ID", "name")
+        return tuple([(vid, f"{vid} - {name}") for vid, name in vital_data])
 
     def queryset(self, request, queryset):
         """Return the object with a student of the right username."""
@@ -63,6 +64,7 @@ class VITAL_Test_MapInline(admin.StackedInline):
     form = VITAL_Test_MapForm
     extra = 0
     fk_name = "test"
+    show_change_link = True
 
 
 class VITAL_Test_Map_VITAL_Inline(admin.StackedInline):
@@ -71,6 +73,7 @@ class VITAL_Test_Map_VITAL_Inline(admin.StackedInline):
     model = VITAL_Test_Map
     form = VITAL_Test_MapForm
     extra = 0
+    show_change_link = True
 
 
 class VITAL_ResultInline(admin.StackedInline):
@@ -79,6 +82,19 @@ class VITAL_ResultInline(admin.StackedInline):
     model = VITAL_Result
     form = VITAL_ResultForm
     extra = 0
+    autocomplete_fields = ("user", "locked_by")
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Return optimised queryset with select_related to avoid N+1 queries."""
+        return super().get_queryset(request).select_related("user", "vital", "vital__module", "locked_by")
+
+
+class VITAL_ResultUserInline(VITAL_ResultInline):
+    """Same as the parent class, but specifues the fk_name"""
+
+    fk_name = "user"
+    readonly_fields = ("user", "vital", "locked_by")
 
 
 class VITALInline(admin.StackedInline):
@@ -87,9 +103,10 @@ class VITALInline(admin.StackedInline):
     model = VITAL
     form = VITALForm
     extra = 0
+    show_change_link = True
 
 
-add_inlines("accounts.Account", VITAL_ResultInline, "vital_results")
+add_inlines("accounts.Account", VITAL_ResultUserInline, "vital_results")
 add_inlines("minerva.Test", VITAL_Test_MapInline, "vitals_mappings")
 add_inlines("minerva.Module", VITALInline, "VITALS")
 
@@ -97,11 +114,13 @@ add_inlines("minerva.Module", VITALInline, "VITALS")
 @admin.action(description="Force Update of VITAL")
 def update_vital_users(modelAdmin, request, queryset):
     """Force an update of all users for the selected VITALs."""
+    count = queryset.count()
     for vital in queryset.all():
         for student in vital.module.students.all():
             vital.passed(student)
             ss = student.summaries.filter(module=vital.module, category__text="VITALs").first()
             ss.save()
+    modelAdmin.message_user(request, f"Updated VITAL status for {count} VITAL(s).", messages.SUCCESS)
 
 
 @admin.register(VITAL)
@@ -109,11 +128,14 @@ class VITALAdmin(ImportExportModelAdmin):
     """Admin class for VITALs."""
 
     list_display = ("name", "module", "VITAL_ID")
-    list_filter = list_display
+    list_filter = ("name", ModuleListFilter(), "VITAL_ID")
     search_fields = ["name", "description", "module__name", "VITAL_ID"]
+    list_select_related = ("module",)
     inlines = [VITAL_Test_Map_VITAL_Inline, VITAL_ResultInline]
     actions = [
         update_vital_users,
+        "delete_vital_results",
+        "create_vital_results",
     ]
 
     fieldsets = (
@@ -125,6 +147,40 @@ class VITALAdmin(ImportExportModelAdmin):
             },
         ),
     )
+
+    @admin.action(description="Delete all VITAL Results for selected VITALs")
+    def delete_vital_results(self, request, queryset):
+        """Delete all VITAL_Result objects associated with the selected VITALs.
+
+        Args:
+            request (HttpRequest):
+                The current admin request.
+            queryset (QuerySet):
+                The selected VITAL objects.
+        """
+        deleted_count, _ = VITAL_Result.objects.filter(vital__in=queryset).delete()
+        self.message_user(request, f"Deleted {deleted_count} VITAL result(s).")
+
+    @admin.action(description="Create VITAL Results based on mapping conditions")
+    def create_vital_results(self, request, queryset):
+        """Create or update VITAL_Result objects based on VITAL mapping conditions.
+
+        For each selected VITAL, checks whether each enrolled student has met the
+        requirements defined by the VITAL mapping objects and creates or updates
+        the corresponding VITAL_Result accordingly.
+
+        Args:
+            request (HttpRequest):
+                The current admin request.
+            queryset (QuerySet):
+                The selected VITAL objects.
+        """
+        updated_count = 0
+        for vital in queryset.select_related("module").prefetch_related("module__students"):
+            if vital.module is None:
+                continue
+            updated_count += vital.check_vital_for_queryset(vital.module.students.all())
+        self.message_user(request, f"Created or updated {updated_count} VITAL result(s).")
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -140,8 +196,9 @@ class VITAL_Test_MapAdmin(ImportExportModelAdmin):
     """Admin Interface for Mappings between Tests and VITALs."""
 
     list_display = ("test", "vital", "necessary", "sufficient")
-    list_filter = list_display
-    search_fields = ["test__name", "vital__name", "vital__module__name", "test__module__name"]
+    list_filter = (ModuleListFilter("test"), ModuleListFilter("vital"), "necessary", "sufficient")
+    search_fields = ["test__name", "vital__name", "vital__module__code", "test__module__code"]
+    list_select_related = ("test", "test__module", "vital", "vital__module")
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -156,10 +213,11 @@ class VITAL_Test_MapAdmin(ImportExportModelAdmin):
 class VITAL_ResultAdmin(ImportExportModelAdmin):
     """Admin interface for VITAL Results."""
 
-    list_display = ("vital", "user", "passed", "date_passed")
-    list_editable = ("passed",)
-    list_filter = (VITALListFilter, StudentListFilter, "passed", "date_passed")
-    search_fields = ["vital__name", "user__first_name", "user__last_name", "user__username", "vital__module__name"]
+    list_display = ("vital", "user", "passed", "date_passed", "locked", "locked_by")
+    list_editable = ("passed", "locked")
+    list_filter = (VITALListFilter, StudentListFilter, "passed", "date_passed", "locked", "locked_by")
+    search_fields = ["vital__name", "user__first_name", "user__last_name", "user__username", "vital__module__code"]
+    list_select_related = ("vital", "vital__module", "user", "locked_by")
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""

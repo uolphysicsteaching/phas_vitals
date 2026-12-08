@@ -6,7 +6,9 @@ from io import StringIO
 
 # Django imports
 from django.apps import apps
+from django.contrib import messages
 from django.contrib.admin import (
+    RelatedOnlyFieldListFilter,
     SimpleListFilter,
     action,
     register,
@@ -44,7 +46,7 @@ from .resource import (
     UserResource,
     YearResource,
 )
-from .tasks import update_all_users
+from .tasks import update_all_users, update_specified_users
 
 
 class StudentListFilter(SimpleListFilter):
@@ -58,9 +60,17 @@ class StudentListFilter(SimpleListFilter):
     parameter_name = "student"
 
     def lookups(self, request, model_admin):
-        """Return a sorted list of student names."""
-        res = Account.students.filter(groups__name="Student").order_by("last_name", "first_name")
-        return tuple([(user.username, user.display_name) for user in res.all()])
+        """Return a sorted list of student names.
+
+        Returns:
+            (tuple): A tuple of (username, display_name) tuples for student options.
+        """
+        students = (
+            Account.students.filter(groups__name="Student")
+            .order_by("year", "last_name", "first_name")
+            .values_list("username", "first_name", "last_name")
+        )
+        return tuple([(username, f"{last} {first}") for username, first, last in students])
 
     def queryset(self, request, queryset):
         """Return the object with a student of the right username."""
@@ -119,7 +129,11 @@ class CohortListFilter(SimpleListFilter):
         if self.value() is None:
             return queryset
         if "modules" in fields:
-            return queryset.annotate(year=F("modules__year__name")).filter(year=self.value()).distinct()
+            return (
+                queryset.annotate(module_cohort_name=F("modules__year__name"))
+                .filter(module_cohort_name=self.value())
+                .distinct()
+            )
         return queryset
 
 
@@ -167,6 +181,32 @@ class ProgrammeAdmin(ImportExportModelAdmin):
 class CohortAdmin(ImportExportModelAdmin):
     """Minimal Cohort Admin Interface."""
 
+    search_fields = ["name"]
+    actions = ["create_tutorial_sessions"]
+
+    @action(description="Create tutorial sessions")
+    def create_tutorial_sessions(self, request, queryset):
+        """Create the standard semester-one and semester-two sessions for selected cohorts."""
+        # Local import avoids coupling the accounts app's model imports to tutorial models.
+        # external imports
+        from tutorial.models import Session
+
+        created_count = 0
+        updated_count = 0
+        for cohort in queryset:
+            try:
+                created, updated = Session.create_for_cohort(cohort)
+            except ValueError as error:
+                self.message_user(request, str(error), messages.ERROR)
+                continue
+            created_count += created
+            updated_count += updated
+        self.message_user(
+            request,
+            f"Created {created_count} and updated {updated_count} tutorial session(s).",
+            messages.SUCCESS,
+        )
+
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
         return CohortResource
@@ -179,6 +219,8 @@ class CohortAdmin(ImportExportModelAdmin):
 @register(School)
 class SchoolAdmin(ImportExportModelAdmin):
     """Minimal School Admin Interface."""
+
+    search_fields = ["name", "code"]
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -309,6 +351,7 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
     list_filter = (
         "groups",
         CohortListFilter,
+        ("module_enrollments__module", RelatedOnlyFieldListFilter),
         "programme",
         "year",
         "is_staff",
@@ -327,7 +370,15 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
         "section__name",
         "number",
     )
-    actions = ["rebuild_vitals", "export_roster", "export_groups"]
+    list_select_related = ("year", "programme", "section")
+    actions = ["rebuild_vitals", "export_roster", "export_lab_groups", "export_tutorial_groups"]
+
+    def formfield_for_manytomany(self, db_field, request, **kwargs):
+        """Load permission labels without querying their content types one by one."""
+        formfield = super().formfield_for_manytomany(db_field, request, **kwargs)
+        if db_field.name == "user_permissions" and formfield is not None:
+            formfield.queryset = formfield.queryset.select_related("content_type")
+        return formfield
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""
@@ -376,9 +427,8 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
 
         return response
 
-    @action(description="Export Minerva Groups")
-    def export_groups(self, request, queryset):
-        """Action to export a Minerva groups csv file."""
+    def _export_minerva_groups(self, queryset, group_expression, group_set_expression, filename):
+        """Build a Minerva group-membership CSV response."""
 
         def rows(queryset):
             """Generate CSV rows for streaming response."""
@@ -396,30 +446,52 @@ class AccountAdmin(ImportExportMixin, UserAdmin):
             csvwriter.writerow(["Group Code", "User Name", "Student Id", "First Name", "Last Name", "Group Set"])
             yield read_and_flush()
 
-            queryset = queryset.annotate(group=F("section__group_code"), set=F("section__group_set"))
+            queryset = queryset.annotate(group=group_expression, group_set=group_set_expression)
             for row in queryset.all():
                 csvwriter.writerow(
                     [
                         getattr(row, attr, "")
-                        for attr in ["group", "username", "number", "first_name", "last_name", "set"]
+                        for attr in ["group", "username", "number", "first_name", "last_name", "group_set"]
                     ]
                 )
                 yield read_and_flush()
 
         response = StreamingHttpResponse(rows(queryset), content_type="text/csv")
-        response["Content-Disposition"] = f"attachment; filename={self.model.__name__} Groups.csv"
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
 
         return response
+
+    @action(description="Export Minerva Lab Groups")
+    def export_lab_groups(self, request, queryset):
+        """Export selected accounts' lab-group memberships."""
+        return self._export_minerva_groups(
+            queryset,
+            F("section__group_code"),
+            F("section__group_set"),
+            f"{self.model.__name__} Lab Groups.csv",
+        )
+
+    @action(description="Export Minerva Tutorial Groups")
+    def export_tutorial_groups(self, request, queryset):
+        """Export selected accounts' tutorial-group memberships."""
+        # external imports
+        from tutorial.resources import MINERVA_TUTORIAL_GROUP_SET
+
+        return self._export_minerva_groups(
+            queryset,
+            F("tutorial_group_assignment__tutorial__code"),
+            Value(MINERVA_TUTORIAL_GROUP_SET),
+            f"{self.model.__name__} Tutorial Groups.csv",
+        )
 
     @action(description="Rebuild VITALs results")
     def rebuild_vitals(self, request, queryset):
         """Remove all the VITAL results and then rebuild them from test results."""
         accounts = queryset.exclude(override_vitals=True)
-        VITAL_Result = apps.get_model("vitals", "vital_result")
-        results = VITAL_Result.objects.filter(user__in=accounts)
-        accounts.update(update_vitals=True)
-        results.delete()
-        update_all_users.delay()
+        accounts = list(accounts.values_list("pk", flat=True))
+        update_specified_users.delay(accounts)
+
+        self.message_user(request, f"Rebuilding VITALs results for {len(accounts)} account(s).", messages.SUCCESS)
 
 
 @register(TermDate)
@@ -430,6 +502,7 @@ class TermDateAdmin(ImportExportModelAdmin):
     list_filter = [CohortListFilter, "week", "start"]
     list_editable = ["cohort", "week", "start"]
     search_fields = ["cohort__name"]
+    list_select_related = ("cohort",)
 
     def get_export_resource_class(self):
         """Return the class for exporting objects."""

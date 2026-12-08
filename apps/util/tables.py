@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Common django-tables classes."""
+
 # Django imports
 from django.utils.html import format_html
 

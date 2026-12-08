@@ -1,17 +1,18 @@
 """Model objects for the VITALs app."""
 
 # Python imports
+import math
 import re
+from collections import defaultdict
 from datetime import timedelta
-from itertools import chain
 
 # Django imports
 from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import models
 from django.utils import timezone as tz
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 
 # external imports
 import numpy as np
@@ -35,23 +36,95 @@ def test_qs_to_html(queryset):
     return format_html(ret)
 
 
+REQUIRED_FRACTION_TOLERANCE = 0.001
+
+
+def mappings_to_html(mappings):
+    """Produce an HTML list of the actions required by test mappings."""
+    items = format_html_join(
+        "",
+        '<li>{} <a class="vital_link" href="{}">{} ({})</a></li>\n',
+        ((mapping.condition, mapping.test.url, mapping.test.name, mapping.test.module.code) for mapping in mappings),
+    )
+    return format_html("<ul>\n{}</ul>\n", items)
+
+
+def join_html_sections(sections, conjunction):
+    """Join safe HTML sections with a conjunction in its own paragraph."""
+    output = sections[0]
+    for section in sections[1:]:
+        output = format_html("{}\n<p>{}</p>\n{}", output, conjunction, section)
+    return output
+
+
 class VITAL_Test_Map(models.Model):
     """The object that provides the mapping between minerva.Tests and vitals.VITAL."""
+
+    class Meta:
+        verbose_name = "Award of VITAL Condition"
+        verbose_name_plural = "Award of VITAL Conditions"
 
     PASS_OPTIONS = [("pass", "Pass the test"), ("attempt", "Attempt the test")]
 
     test = models.ForeignKey("minerva.Test", on_delete=models.CASCADE, to_field="id", related_name="vitals_mappings")
     vital = models.ForeignKey("VITAL", on_delete=models.CASCADE, related_name="tests_mappings")
-    necessary = models.BooleanField(default=False)
-    sufficient = models.BooleanField(default=True)
-    condition = models.CharField(max_length=10, choices=PASS_OPTIONS, default="pass")
-    required_fractrion = models.FloatField(default=1.0)
+    necessary = models.BooleanField(
+        default=False, help_text="Students must meet this requirement for the VITAL to be awarded."
+    )
+    sufficient = models.BooleanField(
+        default=True, help_text="Students who meet this requirement are awarded the VITAL"
+    )
+    condition = models.CharField(
+        max_length=10,
+        choices=PASS_OPTIONS,
+        default="pass",
+        help_text="What students need to do to meet this requirement",
+    )
+    required_fractrion = models.FloatField(
+        default=1.0,
+        help_text=(
+            "Controls how mahy of these requirements the students must meet in order to be awarded the VITAL."
+            + " The sum of this field for all met conditions must be equal or greater than 1."
+        ),
+    )
+
+    def clean(self):
+        """Require non-sufficient mappings for a VITAL to use the same fraction."""
+        super().clean()
+        if self.sufficient or not self.vital_id:
+            return
+        sibling_fraction = (
+            type(self)
+            .objects.filter(vital_id=self.vital_id, sufficient=False)
+            .exclude(pk=self.pk)
+            .values_list("required_fractrion", flat=True)
+            .first()
+        )
+        if sibling_fraction is not None and not math.isclose(
+            self.required_fractrion,
+            sibling_fraction,
+            rel_tol=0.0,
+            abs_tol=REQUIRED_FRACTION_TOLERANCE,
+        ):
+            raise ValidationError(
+                {
+                    "required_fractrion": (
+                        "All non-sufficient mappings for a VITAL must have the same required fraction."
+                    )
+                }
+            )
 
     def __str__(self):
         """Provide a sensible string for logging etc."""
+        if self.sufficient:
+            return f" {dict(self.PASS_OPTIONS)[self.condition]} {self.test.name} to pass {self.vital.name}"
+        if self.necessary:
+            return (
+                f" {dict(self.PASS_OPTIONS)[self.condition]} {self.test.name} is necessary to pass {self.vital.name}"
+            )
         return (
-            f"Mapping: {dict(self.PASS_OPTIONS)[self.condition]} {self.test.name} to pass {self.vital.name} "
-            + f"{'neccessary' if self.necessary else ''} {'sufficient' if self.sufficient else ''}"
+            f" {dict(self.PASS_OPTIONS)[self.condition]} {self.test.name} controbutes"
+            + f" {self.required_fractrion*100:.0f}% to passing {self.vital.name}"
         )
 
 
@@ -81,6 +154,10 @@ class VITAL_ResultManager(models.Manager):
         ).order_by("vital__module", "vital_start_date")
         return qs
 
+    def bulk_update(self, objs, fields, batch_size=None):
+        """Override to use a plain queryset, avoiding FieldError from ordering by aggregates."""
+        return super().get_queryset().bulk_update(objs, fields, batch_size=batch_size)
+
 
 class VITAL_Result(models.Model):
     """Provide a model for connecting a VITAL to a student."""
@@ -91,6 +168,10 @@ class VITAL_Result(models.Model):
     user = models.ForeignKey("accounts.Account", on_delete=models.CASCADE, related_name="vital_results")
     passed = models.BooleanField(default=False)
     date_passed = models.DateTimeField(blank=True, null=True, verbose_name="Date Achieved")
+    locked = models.BooleanField(default=False, help_text="VITAL has been manaually awarded so should not be deleted")
+    locked_by = models.ForeignKey(
+        "accounts.Account", on_delete=models.SET_NULL, related_name="overrode_vital_results", null=True, blank=True
+    )
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["vital", "user"], name="Singleton mapping student and vital")]
@@ -125,42 +206,55 @@ class VITAL_Result(models.Model):
 
     @property
     def tests_text(self):
-        """Get text for advise about tests."""
-        if self.vital.tests_mappings.count() == 0:
-            return {
-                "Ok": "Requirements to be confirmed.",  # PAssed
-                "Finished": "Requirements to be confirmed.",  # Overdue passing
-                "Started": "Requirements to be confirmed.",  # Underway, not passed yet
-                "Not Started": "Requirements to be confirmed.",  # In the future, no worries yet
-            }.get(self.status, "")
+        """Describe the combinations of mapped tests that award this VITAL."""
+        mappings = list(self.vital.tests_mappings.select_related("test", "test__module").order_by("pk"))
+        if not mappings:
+            return "Requirements to be confirmed."
 
-        sufficient, sufficient_txt = self.vital.sufficient_pass_tests
-        necessary, necessary_txt = self.vital.neccessary_attempt_tests
-        ret = ""
-        match self.status:
-            case "Ok":  # passed
-                if sufficient.count() >= 1:
-                    ret += f"You passed {sufficient_txt}:\n{test_qs_to_html(sufficient)}"
-                if necessary.count() >= 1:
-                    ret += f"You attempted {necessary_txt}:\n{test_qs_to_html(necessary)}"
-            case "Finished":
-                if sufficient.count() >= 1:
-                    ret += f"You still need to pass {sufficient_txt}:\n{test_qs_to_html(sufficient)}"
-                if necessary.count() >= 1:
-                    ret += f"You still need to attempt {necessary_txt}:\n{test_qs_to_html(necessary)}"
-            case "Started":
-                if sufficient.count() >= 1:
-                    ret += f"You need to pass {sufficient_txt}:\n{test_qs_to_html(sufficient)}"
-                if necessary.count() >= 1:
-                    ret += f"You need to attempt {necessary_txt}:\n{test_qs_to_html(necessary)}"
-            case "Not Started":
-                if sufficient.count() >= 1:
-                    ret += f"You will need to pass {sufficient_txt}:\n{test_qs_to_html(sufficient)}"
-                if necessary.count() >= 1:
-                    ret += f"You will need to attempt {necessary_txt}:\n{test_qs_to_html(necessary)}"
-            case _:
-                pass
-        return format_html(ret)
+        sufficient = [mapping for mapping in mappings if mapping.sufficient]
+        non_sufficient = [mapping for mapping in mappings if not mapping.sufficient]
+        necessary = [mapping for mapping in non_sufficient if mapping.necessary]
+        remaining = [mapping for mapping in non_sufficient if not mapping.necessary]
+
+        if non_sufficient:
+            required_fraction = non_sufficient[0].required_fractrion
+            fractions_match = all(
+                math.isclose(
+                    mapping.required_fractrion,
+                    required_fraction,
+                    rel_tol=0.0,
+                    abs_tol=REQUIRED_FRACTION_TOLERANCE,
+                )
+                for mapping in non_sufficient[1:]
+            )
+            if not fractions_match or required_fraction <= 0:
+                return format_html(
+                    '<span class="text-danger">{}</span>',
+                    "Requirements configuration error: non-sufficient mappings must have the same positive "
+                    "required fraction.",
+                )
+            remaining_required = max(0, round(1 / required_fraction) - len(necessary))
+        else:
+            remaining_required = 0
+
+        routes = []
+        if sufficient:
+            heading = "one of the following:" if len(sufficient) > 1 else "the following:"
+            routes.append(format_html("{}\n{}", heading, mappings_to_html(sufficient)))
+
+        fractional_sections = []
+        if necessary:
+            heading = "all of the following:" if len(necessary) > 1 else "the following:"
+            fractional_sections.append(format_html("{}\n{}", heading, mappings_to_html(necessary)))
+        if remaining_required > 0:
+            fractional_sections.append(
+                format_html("{} of the following:\n{}", remaining_required, mappings_to_html(remaining))
+            )
+
+        if fractional_sections:
+            routes.append(join_html_sections(fractional_sections, "and"))
+
+        return format_html("You should do {}", join_html_sections(routes, "or"))
 
 
 class VITAL_Manager(models.Manager):
@@ -195,6 +289,10 @@ class VITAL_Manager(models.Manager):
         ).order_by("module", "start_date")
         return qs
 
+    def bulk_update(self, objs, fields, batch_size=None):
+        """Override to use a plain queryset, avoiding FieldError from ordering by aggregates."""
+        return super().get_queryset().bulk_update(objs, fields, batch_size=batch_size)
+
 
 class VITAL(models.Model):
     """A Verifiable Indicator of Threshold Ability and Learning."""
@@ -210,10 +308,15 @@ class VITAL(models.Model):
     tests = models.ManyToManyField(
         "minerva.Test", related_name="VITALS", through=VITAL_Test_Map, through_fields=("vital", "test")
     )
-    students = models.ManyToManyField("accounts.Account", through=VITAL_Result, related_name="VITALS")
+    students = models.ManyToManyField(
+        "accounts.Account", through=VITAL_Result, through_fields=("vital", "user"), related_name="VITALS"
+    )
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["name", "module"], name="Singleton VITAL name per module")]
+        constraints = [
+            models.UniqueConstraint(fields=["name", "module"], name="Singleton VITAL name per module"),
+            models.UniqueConstraint(fields=["module", "VITAL_ID"], name="vital_unique_module_vital_id"),
+        ]
         ordering = ["module__code", "VITAL_ID"]
 
     def natural_key(self):
@@ -317,30 +420,194 @@ class VITAL(models.Model):
 
     def check_vital(self, user):
         """Check whether a VITAL has been passed by a user."""
-        # Check if any sufficient tests passed
-        sufficient = self.tests_mappings.filter(sufficient=True)
-        if user.test_results.filter(test__vitals_mappings__in=sufficient.all(), passed=True).count() > 0:
+        TOLERANCE = 0.001
+        all_mappings = list(self.tests_mappings.all())
+
+        # Determine which tests the user has passed or merely attempted for this VITAL.
+        user_passed_test_ids = frozenset(
+            user.test_results.filter(test__vitals_mappings__in=all_mappings, passed=True)
+            .values_list("test_id", flat=True)
+            .distinct()
+        )
+        user_attempted_test_ids = frozenset(
+            user.test_results.filter(test__vitals_mappings__in=all_mappings)
+            .values_list("test_id", flat=True)
+            .distinct()
+        )
+        try:
+            vr = user.vital_results.get(vital=self)
+        except VITAL_Result.DoesNotExist:
+            vr = None
+
+        def is_met(mapping):
+            """Return True if the user has satisfied this mapping's condition."""
+            if mapping.condition == "pass":
+                return mapping.test_id in user_passed_test_ids
+            return mapping.test_id in user_attempted_test_ids
+
+        # Step 1: Award the VITAL if any sufficient mapping is met.
+        if any(m.sufficient and is_met(m) for m in all_mappings):
             return self.passed(user)
-        # Check all necessary tests are passed.
-        necessary = self.tests_mappings.filter(necessary=True, condition="pass").distinct()
-        if (
-            necessary.count() > 0
-            and user.test_results.filter(test__vitals_mappings__in=necessary.all(), passed=True).distinct().count()
-            == necessary.count()
-        ):
-            return self.passed(user)
-        necessary = self.tests_mappings.filter(necessary=True, condition="attempt").distinct()
-        needed = necessary.aggregate(needed=models.Sum("required_fractrion"))["needed"]
-        if (
-            necessary.count() > 0
-            and user.test_results.filter(test__vitals_mappings__in=necessary.all()).distinct().count() >= needed
-        ):
-            return self.passed(user)
-        if (
-            user.test_results.filter(test__vitals_mappings__in=self.tests_mappings.all()).count() == 0
-        ):  # No test results
+
+        # No test results at all for this VITAL — return without recording.
+        if not user_attempted_test_ids:
             return False
+
+        # Step 2: Block the award if any necessary mapping is not met.
+        # The condition is that the number of necessary mappings positively met (including the case
+        # where a necessary test has no result at all, which counts as not met) equals the total
+        # number of necessary mappings.
+        necessary_mappings = [m for m in all_mappings if m.necessary]
+        if len(necessary_mappings) > 0 and sum(1 for m in necessary_mappings if is_met(m)) != len(necessary_mappings):
+            if user.override_vitals or (vr and getattr(vr, "locked", False)):  # Skip if we've locked this user down
+                return False
+            return self.passed(user, False)
+
+        # Step 3: Award if the sum of required_fractrion for all met conditions >= 1.0.
+        met_sum = sum(m.required_fractrion for m in all_mappings if is_met(m))
+        if met_sum >= 1.0 - TOLERANCE:
+            return self.passed(user)
+
+        if user.override_vitals or (vr and getattr(vr, "locked", False)):  # Skip if we've locked this user down.
+            return False
+
         return self.passed(user, False)
+
+    def check_vital_for_queryset(self, users):
+        """Check whether this VITAL has been passed for each user in a queryset.
+
+        Applies the same logic as :meth:`check_vital` but batches all database queries across the
+        full set of users so that only a small constant number of queries are issued regardless of
+        how many users are supplied.
+
+        Args:
+            users (QuerySet):
+                A queryset of :class:`accounts.models.Account` instances to check.
+
+        Returns:
+            (int):
+                The number of :class:`VITAL_Result` records that were created or updated (i.e.
+                whose ``passed`` status changed).
+
+        Examples:
+            >>> students = module.students.all()
+            >>> updated = vital.check_vital_for_queryset(students)
+            >>> print(f"{updated} record(s) changed.")
+        """
+        TOLERANCE = 0.001
+        now = tz.now()
+        all_mappings = list(self.tests_mappings.all())
+        if not all_mappings:
+            return 0
+
+        user_rows = list(users.values_list("pk", "override_vitals"))
+        user_ids = [user_id for user_id, _ in user_rows]
+        overridden_user_ids = {user_id for user_id, overridden in user_rows if overridden}
+        if not user_ids:
+            return 0
+
+        TestScore = apps.get_model("minerva", "Test_Score")
+
+        # Fetch all relevant test results for all users in two bulk queries.
+        passed_pairs = (
+            TestScore._base_manager.filter(
+                test__vitals_mappings__in=all_mappings,
+                user_id__in=user_ids,
+                passed=True,
+            )
+            .values_list("user_id", "test_id")
+            .distinct()
+        )
+        attempted_pairs = (
+            TestScore._base_manager.filter(
+                test__vitals_mappings__in=all_mappings,
+                user_id__in=user_ids,
+            )
+            .values_list("user_id", "test_id")
+            .distinct()
+        )
+
+        # Build per-user sets of passed and attempted test IDs.
+        passed_by_user = defaultdict(set)
+        for uid, tid in passed_pairs:
+            passed_by_user[uid].add(tid)
+
+        attempted_by_user = defaultdict(set)
+        for uid, tid in attempted_pairs:
+            attempted_by_user[uid].add(tid)
+
+        necessary_mappings = [m for m in all_mappings if m.necessary]
+
+        # Determine desired pass/fail outcome per user.
+        # Maps user_id -> bool. Users with no test results at all are absent (no record written).
+        results_to_set = {}
+        for user_id in user_ids:
+            user_passed = passed_by_user[user_id]
+            user_attempted = attempted_by_user[user_id]
+
+            def is_met(mapping, _passed=user_passed, _attempted=user_attempted):
+                """Return True if the user has satisfied this mapping's condition."""
+                if mapping.condition == "pass":
+                    return mapping.test_id in _passed
+                return mapping.test_id in _attempted
+
+            # Step 1: Award if any sufficient mapping is met.
+            if any(m.sufficient and is_met(m) for m in all_mappings):
+                results_to_set[user_id] = True
+                continue
+
+            # No test results at all for this VITAL – do not record.
+            if not user_attempted:
+                continue
+
+            # Step 2: Block if any necessary mapping is not met.
+            if necessary_mappings and sum(1 for m in necessary_mappings if is_met(m)) != len(necessary_mappings):
+                results_to_set[user_id] = False
+                continue
+
+            # Step 3: Award if the sum of required_fractrion for met conditions >= 1.0.
+            met_sum = sum(m.required_fractrion for m in all_mappings if is_met(m))
+            results_to_set[user_id] = met_sum >= 1.0 - TOLERANCE
+
+        if not results_to_set:
+            return 0
+
+        # Load existing VITAL_Result records for affected users in a single query.
+        existing = {
+            result.user_id: result
+            for result in VITAL_Result._base_manager.filter(vital=self, user_id__in=results_to_set.keys())
+        }
+
+        to_create = []
+        to_update = []
+        for user_id, should_pass in results_to_set.items():
+            if user_id in existing:
+                result = existing[user_id]
+                if not should_pass and (user_id in overridden_user_ids or result.locked):
+                    continue
+                if result.passed ^ should_pass:
+                    if should_pass:
+                        result.date_passed = now
+                    result.passed = should_pass
+                    to_update.append(result)
+            else:
+                if not should_pass and user_id in overridden_user_ids:
+                    continue
+                to_create.append(
+                    VITAL_Result(
+                        vital=self,
+                        user_id=user_id,
+                        passed=should_pass,
+                        date_passed=now if should_pass else None,
+                    )
+                )
+
+        if to_create:
+            VITAL_Result.objects.bulk_create(to_create)
+        if to_update:
+            VITAL_Result.objects.bulk_update(to_update, ["passed", "date_passed"])
+
+        return len(to_create) + len(to_update)
 
     def __str__(self):
         """Use name and code as a string representation."""
@@ -352,12 +619,10 @@ def calculate_vitals(self):
     """Patch a function to create a summary score object for a VITALs."""
     try:
         all_vitals = VITAL.objects.filter(module__in=self.student.modules.all()).exclude(status="Not Started")
-        missed = all_vitals.exclude(student_results__user=self.student).filter(status="Finished").count()
         in_progress = all_vitals.exclude(student_results__user=self.student).exclude(status="Finished").count()
 
         vitals = self.student.vital_results.filter(vital__module__level=self.student.year.level)
         passed = vitals.filter(passed=True).count()
-        failed = vitals.filter(passed=False).count()
         self.score = np.round((100.0 * passed + 50 * in_progress) / all_vitals.count())
     except (ValueError, ZeroDivisionError):
         self.score = np.nan
@@ -424,7 +689,7 @@ def required_tests(self):
     for vital in self.applicable_vitals.exclude(pk__in=[x.pk for x in self.passed_vitals.all()]):
         row = {"VITAL": vital.VITAL_ID}
         for test in vital.tests.all():
-            row[test.test_id] = 1
+            row[test.pk] = 1
         data.append(row)
     if not len(data):
         Test = apps.get_model("minerva", "Test")
@@ -433,7 +698,7 @@ def required_tests(self):
     data.columns = data.loc["VITAL"]
     data = data.drop("VITAL")
     tests = []
-    while True:
+    while True and data.sum(axis=1).size > 0:
         best_test = data.index[data.sum(axis=1).argmax()]
         if data.loc[best_test].sum() == 0:
             break
@@ -441,6 +706,6 @@ def required_tests(self):
         tests.append(best_test)
         data.loc[:, data.loc[best_test] == 1.0] = 0.0
 
-    tests = vital.tests.model.objects.filter(test_id__in=tests).distinct().order_by("category__text", "release_date")
+    tests = vital.tests.model.objects.filter(pk__in=tests).distinct().order_by("category__text", "release_date")
 
     return tests

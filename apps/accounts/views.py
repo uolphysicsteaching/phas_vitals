@@ -13,9 +13,10 @@ from django.contrib.auth.views import PasswordChangeView
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.mail import EmailMessage
 from django.db.models import FloatField, Min, OuterRef, Q, Subquery
-from django.http import HttpResponse, HttpResponseRedirect
+from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.template import loader
 from django.urls import reverse_lazy
+from django.utils import timezone as tz
 from django.views.generic import FormView, TemplateView
 from django.views.generic.base import TemplateResponseMixin
 
@@ -25,6 +26,10 @@ import numpy as np
 import pandas as pd
 from dal import autocomplete
 from htmx_views.views import HTMXProcessMixin
+from minerva.access import (
+    autocomplete_staff_for_user,
+    autocomplete_students_for_user,
+)
 from util.http import buffer_to_base64, svg_data
 from util.spreadsheet import TutorReportSheet, save_virtual_workbook
 from util.views import (
@@ -105,17 +110,23 @@ class TutorGroupEmailsView(IsSuperuserViewMixin, FormView):
 class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
     """View class to provide one page of the student summary."""
 
+    category_templates = {
+        "dashboard": "accounts/parts/summary_plots.html",
+        "meeting": "accounts/parts/summary_meetings.html",
+        "required_work": "accounts/parts/summary_required.html",
+        "vitals": "accounts/parts/summary_vitals.html",
+    }
+
+    def get(self, request, *args, **kwargs):
+        """Return an empty response when a dashboard partial is requested without HTMX."""
+        if not getattr(request, "htmx", False):
+            return HttpResponse(status=204)
+        return super().get(request, *args, **kwargs)
+
     def get_template_names(self):
-        """Swich templates based on the page we're looking at."""
-        match self.kwargs.get("category", "dashboard"):
-            case "dashboard":
-                return "accounts/parts/summary_plots.html"
-            case "vitals":
-                return "accounts/parts/summary_vitals.html"
-            case "required_work":
-                return "accounts/parts/summary_required.html"
-            case _:
-                return "accounts/parts/summary_category.html"
+        """Switch templates based on the page we're looking at."""
+        category = self.kwargs.get("category", "dashboard")
+        return self.category_templates.get(category, "accounts/parts/summary_category.html")
 
     def get_context_data_function(self, **kwargs):
         """Return a handler for get_context_data.
@@ -149,6 +160,8 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
         categories = {x.tag: x for x in TestCategory.objects.filter(module__in=self.modules, in_dashboard=True)}
         category = self.kwargs.get("category", "dashboard")
         self.category = categories.get(category)
+        if category not in self.category_templates and self.category is None:
+            raise Http404("Unknown student summary category.")
 
         context = super().get_context_data(**kwargs)
         context |= {
@@ -185,10 +198,15 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
         """Get the context data for the tests page only."""
         context = super().get_context_data(**kwargs)
         required = {}
-        for test in self.user.required_tests.all():
-            try:
-                required[test] = self.user.test_results.get(test=test)
-            except ObjectDoesNotExist:
+        # Convert to list to avoid evaluating the queryset multiple times
+        required_tests = list(self.user.required_tests.all())
+        # Build a dict of test results for faster lookup
+        test_results_dict = {tr.test: tr for tr in self.user.test_results.filter(test__in=required_tests)}
+
+        for test in required_tests:
+            if test in test_results_dict:
+                required[test] = test_results_dict[test]
+            else:
                 new_tr = self.user.test_results.model(user=self.user, test=test, passed=False, score=None)
                 new_tr.test_status = new_tr.manual_test_satus
                 new_tr.standing = "Missing"
@@ -246,6 +264,40 @@ class StudentSummaryPageView(IsStudentViewixin, HTMXProcessMixin, TemplateView):
             "tests": Tests,
             "scores": test_scores,
             "tab": self.kwargs.get("selected_tab", f"{self.category.hashtag}"),
+        }
+        return context
+
+    def get_context_data_meeting(self, **kwargs):
+        """List meeting templates for modules on which the student is enrolled."""
+        context = super().get_context_data(**kwargs)
+        Meeting = apps.get_model("tutorial", "Meeting")
+        MeetingAttendance = apps.get_model("tutorial", "MeetingAttendance")
+        scheduled_meetings = list(
+            Meeting.objects.filter(module__student_enrollments__student=self.user).order_by(
+                "due_semester", "due_week", "name"
+            )
+        )
+        today = tz.localdate()
+        meetings = [meeting for meeting in scheduled_meetings if meeting.is_available_for(self.user, on_date=today)]
+        future_meetings = [
+            meeting
+            for meeting in scheduled_meetings
+            if (first_day := meeting.first_day()) is not None and first_day > today
+        ]
+        attendance_by_meeting = {
+            attendance.meeting_id: attendance
+            for attendance in MeetingAttendance.objects.filter(student=self.user, meeting__in=meetings)
+        }
+        context |= {
+            "meetings": [
+                {
+                    "meeting": meeting,
+                    "attendance": attendance_by_meeting.get(meeting.pk),
+                }
+                for meeting in meetings
+            ],
+            "future_meetings": future_meetings,
+            "tab": self.kwargs.get("selected_tab", "#meeting"),
         }
         return context
 
@@ -311,9 +363,12 @@ class StudentSummaryView(IsStudentViewixin, TemplateView):
                 category  # NB template needs to only use category attributes that are not module dependent.
             )
 
+        tutor = self.user.apt
         context = super().get_context_data(**kwargs)
         context |= {
             "user": self.user,
+            "tutor": tutor,
+            "can_email_student": self.request.user.is_superuser or self.request.user.pk == getattr(tutor, "pk", None),
             "modules": modules,
             "categories": categories,
             "dashboard_path": f"/accounts/detail/{self.user.number}/dashboard/",
@@ -331,7 +386,7 @@ class StudentAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Account.objects.none()
 
-        qs = Account.objects.filter(is_staff=False)
+        qs = autocomplete_students_for_user(self.request.user)
 
         if self.q:
             try:
@@ -353,7 +408,7 @@ class StaffAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Account.objects.none()
 
-        qs = Account.objects.filter(is_staff=True)
+        qs = autocomplete_staff_for_user(self.request.user).filter(is_staff=True)
 
         if self.q:
             qs = qs.filter(
@@ -424,11 +479,13 @@ class CohortFilterActivityScoresExportView(CohortFilterActivityScoresView):
         }
         form = self.form.cleaned_data
         module = form["module"]
-        fields.update({f"_{x.text}": x.label for x in module.categories.filter(dashboard_plot=True)})
+        # Cache the categories query to avoid repeating it in the loop
+        dashboard_categories = list(module.categories.filter(dashboard_plot=True))
+        fields.update({f"_{x.text}": x.label for x in dashboard_categories})
         fields["_activity_score"] = "Overall Activity"
         data = context["students"].values(*list([x for x in fields if not x.startswith("_")]))
         for student, row in zip(context["students"], data):
-            for category in module.categories.filter(dashboard_plot=True):
+            for category in dashboard_categories:
                 try:
                     row[f"_{category.text}"] = student.summary_scores.get(category=category).score
                 except ObjectDoesNotExist:
@@ -479,7 +536,10 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
                 cat.plot = ImageData(data=buffer_to_base64(buffer, "image/gif"), alt=cat.label)
             output.append(cat)
         context["categories"] = output
-        context["plot"] = ImageData(data=svg_data(self.mod_cdf(), base64=True), alt="Summary Student Scores")
+        if figure := self.mod_cdf():
+            context["plot"] = ImageData(data=svg_data(figure, base64=True), alt="Summary Student Scores")
+        else:
+            context["plot"] = None
         return context
 
     def mod_cdf(self, figure=None, ax=None):
@@ -499,7 +559,19 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
         data = {}
         for cat in cats.all():
             if cat.xlsx.exists():
-                data[f"{cat.module.code}:{cat.label}"] = pd.read_excel(cat.xlsx).set_index("Date").iloc[-1]
+                try:
+                    scores = pd.read_excel(cat.xlsx)
+                    if "Date" not in scores or scores.empty:
+                        continue
+                    latest_scores = scores.set_index("Date").iloc[-1]
+                except (IndexError, KeyError, OSError, ValueError):
+                    continue
+                if latest_scores.empty:
+                    continue
+                data[f"{cat.module.code}:{cat.label}"] = latest_scores
+        if not data:
+            plt.close(figure)
+            return None
         data = pd.DataFrame(data).sort_index()
         activity = {
             x[0]: x[1]
@@ -513,12 +585,17 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
         data["Activity"] = activity
 
         x = np.linspace(0, 101, 102)
+        plotted = False
         for ix, k in enumerate(data.columns):
-            entries = data[k].loc[~np.isnan(data[k])]  # Remove bad marks
+            entries = pd.to_numeric(data[k], errors="coerce").dropna()
             if len(entries) < 4:  # Insufficient entries to compute a cdf
                 continue
             y = np.array([100 * len(entries[entries >= ix]) / len(entries) for ix in x])
             plt.step(x, y, linewidth=2, label=k)
+            plotted = True
+        if not plotted:
+            plt.close(figure)
+            return None
         ax.legend(fontsize="small", loc="upper right")
         ax.set_xlabel("Student Mark %")
         ax.set_ylabel("% students getting this mark or better")
@@ -634,7 +711,7 @@ class DeactivateStudentView(IsSuperuserViewMixin, MultiFormMixin, TemplateRespon
 class AwardVITALView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin, ProcessMultipleFormsView):
     """View to locate a student recortd and then edit to set account activity flag."""
 
-    form_classes = {"search": StudentSelectForm, "update": ToggleVITALForm}
+    form_classes = {"search": AllStudentSelectForm, "update": ToggleVITALForm}
     success_urls = {"search": "", "update": ""}
     template_name = "accounts/admin/toggle_vital.html"
     user = None
@@ -655,9 +732,10 @@ class AwardVITALView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin
 
         self.vital = form.cleaned_data["VITAL"]
         vr, _ = Account.vital_results.field.model.objects.get_or_create(user=self.user, vital=self.vital)
-        if not vr.passed and form.cleaned_data["passed"]:
-            self.user.override_vitals = True
-            self.user.save()
+        vr.locked = True
+        vr.locked_by = self.request.user
+        if not vr.date_passed:
+            vr.date_passed = tz.now()
         vr.passed = form.cleaned_data["passed"]
         vr.save()
 
@@ -673,7 +751,7 @@ class AwardVITALView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin
             }
         if self.vital:
             vr, _ = Account.vital_results.field.model.objects.get_or_create(user=self.user, vital=self.vital)
-            kwargs.update({"vital": self.vital, "passed": vr.passed})
+            kwargs["data"].update({"vital": self.vital, "passed": vr.passed})
         kwargs["initial"] = kwargs.get("data", {})
         return ToggleVITALForm(**kwargs)
 
@@ -682,4 +760,4 @@ class AwardVITALView(IsSuperuserViewMixin, MultiFormMixin, TemplateResponseMixin
         if self.user:
             kwargs["data"] = {"user": self.user}
             kwargs["initial"] = kwargs["data"]
-        return StudentSelectForm(**kwargs)
+        return AllStudentSelectForm(**kwargs)

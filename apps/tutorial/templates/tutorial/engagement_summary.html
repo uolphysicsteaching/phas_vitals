@@ -6,30 +6,42 @@
 {% block javascript %}
     {{ block.super }}
     <script>
-        $(document).ready(function() {
-            $("#engagement_grid").dialog({"autoOpen":false });
-            document.body.addEventListener('htmx:afterSwap', function(evt) {
-                $("a.session").click(function(event){
-                    var session=$(this).attr('id');
-                    var req="/tutorial/engagement/submit/"+session;
-                    console.log(req);
-                    $.get(req, function(data) {
-                        $("#dialog_container").html(data);
-                        $("#engagement_grid").dialog({"model":true,
-                            "autoOpen":true,
-                            "width": "auto",
-                            "close":  function( event, ui ) {
-                                location.reload();
-                            },
-                            "draggable":true });
-                    })
-                    event.stopPropagation();
-                    event.preventDefault();
-                    return false;
-                })
+        document.addEventListener("DOMContentLoaded", function() {
+            const dialogElement = document.getElementById("engagement_grid");
+            const dialog = bootstrap.Modal.getOrCreateInstance(dialogElement);
+            const dialogBody = document.getElementById("dialog_container");
+
+            dialogElement.addEventListener("hidden.bs.modal", function() {
+                location.reload();
             });
 
-        })
+            dialogElement.addEventListener("submit", async function(event) {
+                if (!event.target.matches("form.attendance-submission-form")) {
+                    return;
+                }
+                event.preventDefault();
+                const response = await fetch(event.target.action, {
+                    method: event.target.method,
+                    body: new FormData(event.target),
+                });
+                if (response.redirected) {
+                    dialog.hide();
+                } else {
+                    dialogBody.innerHTML = await response.text();
+                }
+            });
+
+            document.body.addEventListener("click", async function(event) {
+                const sessionLink = event.target.closest("a.session");
+                if (!sessionLink) {
+                    return;
+                }
+                event.preventDefault();
+                const response = await fetch(`/tutorial/engagement/submit/${sessionLink.id}`);
+                dialogBody.innerHTML = await response.text();
+                dialog.show();
+            });
+        });
     </script>
 {% endblock javascript %}
 {% block css %}
@@ -77,8 +89,16 @@
             <span class="visually-hidden">Loading...</span>
         </div>
     </div>
-    <div id="dialog_container" role="dialog" aria-label="Popup dialog for entering engagement data">
-        <div id="engagement_grid">&nbsp;</div>
+    <div class="modal fade" id="engagement_grid" tabindex="-1" aria-labelledby="engagement_grid_title" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-scrollable modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h1 class="modal-title fs-5" id="engagement_grid_title">Record tutorial attendance</h1>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body" id="dialog_container"></div>
+            </div>
+        </div>
     </div>
 
 

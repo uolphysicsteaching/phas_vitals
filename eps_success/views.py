@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Main site views."""
+
 # Python imports
 import logging
 import sys
@@ -79,6 +80,10 @@ class ErrorView(TemplateView):
         """Log creation of ErrorView and continue."""
         logger.error(f"Entered Error view as {self.__class__.__name__} with {args} and {kargs}")
         super().__init__(*args, **kargs)
+
+    def dispatch(self, request, *args, **kwargs):
+        """Render the original error status for every HTTP method."""
+        return self.get(request, *args, **kwargs)
 
     @classmethod
     def get_error_code(cls):

@@ -3,6 +3,7 @@
 # Python imports
 import csv
 import io
+import logging
 import re
 from collections import namedtuple
 from textwrap import shorten
@@ -12,8 +13,8 @@ from traceback import format_exc
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import transaction
 from django.db.models import OuterRef, Q, Subquery
-from django.db.utils import IntegrityError
 from django.forms import ValidationError
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils.html import format_html
@@ -34,6 +35,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.style import context as plot_context
 from pytz import timezone
 from util.http import svg_data
+from util.spreadsheet import Spreadsheet
 from util.tables import BaseTable
 from util.views import (
     IsStaffViewMixin,
@@ -43,6 +45,7 @@ from util.views import (
 )
 
 # app imports
+from .access import autocomplete_modules_for_user, scoped_modules_for_user
 from .forms import (
     ModuleSelectForm,
     ModuleSelectPlotForm,
@@ -50,9 +53,17 @@ from .forms import (
     TestHistoryImportForm,
     TestImportForm,
 )
-from .models import Module, ModuleEnrollment, Test, Test_Attempt, Test_Score
+from .models import (
+    GradebookColumn,
+    Module,
+    ModuleEnrollment,
+    Test,
+    Test_Attempt,
+    Test_Score,
+)
 
 TZ = timezone(settings.TIME_ZONE)
+logger = logging.getLogger(__name__)
 
 ImageData = namedtuple("ImageData", ["data", "alt"], defaults=["", ""])
 
@@ -84,7 +95,17 @@ def set_name(name):
 
 
 # Create your views here.
-class ImportTestsView(IsSuperuserViewMixin, FormView):
+class ScopedModuleFormViewMixin:
+    """Pass the requesting user to module-selecting forms."""
+
+    def get_form_kwargs(self):
+        """Return form keyword arguments including the requesting user."""
+        kwargs = super().get_form_kwargs()
+        kwargs["user"] = self.request.user
+        return kwargs
+
+
+class ImportTestsView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Handles uploading the full Gtradebook."""
 
     template_name = "minerva/import_tests.html"
@@ -95,12 +116,11 @@ class ImportTestsView(IsSuperuserViewMixin, FormView):
 class StreamingImportTestsView(ImportTestsView):
     """A streaming response version of the full grade centre processor."""
 
-    data = []
-
     test_name = re.compile(r"(?P<name>.*)\s\[Total\ Pts\:\s(?P<total>[0-9\.]+)\sScore\]\s\|(?P<test_id>.*)")
 
     def post(self, request, *args, **kwargs):
         """Handle form posting with cutsom work around exceptions."""
+        self.data = []
         form_class = self.get_form_class()
         form = self.get_form(form_class)
         files = request.FILES.getlist("upload_file")
@@ -119,9 +139,10 @@ class StreamingImportTestsView(ImportTestsView):
             except AssertionError:
                 raise
             except Exception as e:
+                logger.exception("Failed to read uploaded full gradebook file")
                 form.add_error(
                     None,
-                    f"Could not read Full Gradebook file due to: {e} with {f.temporary_file_path()} {format_exc()}",
+                    f"Could not read Full Gradebook file due to: {e}",
                 )
                 return self.form_invalid(form)
             return self.form_valid(form)
@@ -141,6 +162,8 @@ class StreamingImportTestsView(ImportTestsView):
         module = self.form.cleaned_data["module"]
         alt = False
         tests = {}
+        # Fetch sub_modules once to avoid N+1 queries in the student loop
+        sub_modules = list(self.module.sub_modules.all())
         for df in self.data:
             for col in df.columns:
                 if match := self.test_name.search(col):
@@ -200,7 +223,7 @@ class StreamingImportTestsView(ImportTestsView):
                     user.save()
                     yield f"<tr class='tb-{cls}'>{'Added' if new else 'Updated'} {user.display_name}</td></tr>"
                     ModuleEnrollment.objects.get_or_create(module=self.module, student=user)
-                    for mod in self.module.sub_modules.all():
+                    for mod in sub_modules:
                         ModuleEnrollment.objects.get_or_create(module=mod, student=user)
                     alt = not alt
                     if new:
@@ -214,7 +237,12 @@ class StreamingImportTestsView(ImportTestsView):
                             yield f"<tr class='tb-{cls}'><td>Skipping Score {score}</td></tr>"
                             continue  # bypass if no score for this student for this test
                         ts, new = Test_Score.objects.get_or_create(user=user, test=test)
-                        ta, _ = Test_Attempt.objects.get_or_create(test_entry=ts, score=score)
+                        attempt_id = f"{test.test_id}:{username}:gradebook"
+                        ta, _ = Test_Attempt.objects.get_or_create(
+                            attempt_id=attempt_id,
+                            test_entry=ts,
+                        )
+                        ta.score = score
                         ta.save()
                         ts.save()
                         yield (
@@ -222,10 +250,11 @@ class StreamingImportTestsView(ImportTestsView):
                             + " of  {score} {'created' if new else 'updted'}</td></tr>"
                         )
                 except Exception as e:
+                    logger.exception("Failed processing gradebook row")
                     yield f"<tr class='tb-warning'><td>Row {e}</td></tr>"
 
 
-class ImportTestHistoryView(IsSuperuserViewMixin, FormView):
+class ImportTestHistoryView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Handles uploading the Gradebook Hisotry Files."""
 
     template_name = "minerva/import_history.html"
@@ -258,12 +287,10 @@ class StreamingImportTestsHistoryView(ImportTestHistoryView):
             except AssertionError:
                 raise
             except Exception as e:
+                logger.exception("Failed to read uploaded gradebook history file")
                 form.add_error(
                     None,
-                    (
-                        f"Could not read Gradebook History  file due to: {e} with"
-                        + " {f.temporary_file_path()} {format_exc()}"
-                    ),
+                    f"Could not read Gradebook History file due to: {e}",
                 )
                 return self.form_invalid(form)
             return self.form_valid(form)
@@ -280,77 +307,142 @@ class StreamingImportTestsHistoryView(ImportTestHistoryView):
     def response_generator(self):
         """Yield rows for a table."""
         module = self.form.cleaned_data["module"]
-        alt = False
         for df in self.data:
-            for _, row in df.iterrows():
-                try:
-                    try:
-                        row.Date = pd.to_datetime(row.Date)
-                        if row.Date.tzinfo is None:
-                            row.Date = TZ.localize(row.Date)
-                        row.AttemptDate = pd.to_datetime(row["Attempt Activity"])
-
-                    except Exception as err:
-                        yield f"<tr><td>Time Conversion Error 1{err}</td></tr>"
-                        continue
-                    try:
-                        row.AttemptDate = TZ.localize(row.AttemptDate)
-                    except Exception as err:
-                        row.AttemptDate = row.Date
-
-                    try:
-                        student = Account.objects.get(username=row.Username)
-                    except ObjectDoesNotExist:
-                        print("Yield")
-                        yield f"<tr class='tb-warning'><td>Unknown User {row.Username}</td></tr>"
-                        continue
-                    try:
-                        test = Test.get_by_column_name(row.Column, module=module)
-                    except ObjectDoesNotExist:
-                        print("Yield")
-                        yield f"<tr class='tb-warning'><td>Unknown test {row.Column}</td></tr>"
-                        continue
-
-                    test_score, new = Test_Score.objects.get_or_create(user=student, test=test)
-
-                    if (
-                        not new
-                        and test_score.score is not None
-                        and (np.isnan(row.Value) or test_score.score >= row.Value)
-                    ):
-                        yield (
-                            f"<tr class='tb-info'><td>Skipping {student.display_name} for {row.Value} as not "
-                            + "substantive change</td></tr>"
-                        )
-                    new_id = f"{row.Column}:{row.Username}:{row.AttemptDate}"
-                    test_attempt, new = Test_Attempt.objects.get_or_create(attempt_id=new_id, test_entry=test_score)
-                    if (
-                        not new
-                        and test_attempt.score is not None
-                        and not np.isnan(test_attempt.score)
-                        and np.isnan(row.Value)
-                    ):
-                        yield (
-                            f"<tr cl;ass='tb tb-info'><td>Skipping {student.display_name} for existing"
-                            + f" score {test_attempt.score} and new score {row.Value}</td></tr>"
-                        )
-                        continue  # Skip over duplicate attempts where the score is NaN
-                    test_attempt.score = row.Value
-                    test_attempt.modified = row.Date
-                    test_attempt.attempted = row.AttemptDate
-                    try:
-                        test_attempt.save()
-                    except IntegrityError:
-                        yield f"<r class='bg tb-danger'><td>Database error for {test_attempt}</td></tr>"
-                        continue
-                    cls = "light" if not alt else "secondary"
-                    alt = not alt
+            try:
+                result = self._process_dataframe(df, module)
+                yield (
+                    "<tr class='tb-success'><td>"
+                    f"Processed {result['rows']} rows: {result['created']} attempts created, "
+                    f"{result['updated']} updated, {result['unchanged']} unchanged."
+                    "</td></tr>"
+                )
+                if result["unknown_users"]:
                     yield (
-                        f"<tr class='tb-{cls}'><td>Attempt {row.Column} for {student.display_name} at {row.AttemptDate}"
-                        + f" saved with score {row.Value}</td></tr>"
+                        "<tr class='tb-warning'><td>Skipped rows for unknown users: "
+                        f"{', '.join(sorted(result['unknown_users']))}</td></tr>"
                     )
-                except Exception as e:
-                    yield (f"<r class='bg tb-danger'><td>{ e }<br/><pre>{ format_exc() }</pre></td></tr>\n")
+                if result["unknown_tests"]:
+                    yield (
+                        "<tr class='tb-warning'><td>Skipped rows for unknown tests: "
+                        f"{', '.join(sorted(result['unknown_tests']))}</td></tr>"
+                    )
+                if result["invalid_dates"]:
+                    yield (
+                        "<tr class='tb-warning'><td>"
+                        f"Skipped {result['invalid_dates']} rows with invalid dates.</td></tr>"
+                    )
+            except Exception as err:
+                logger.exception("Failed processing gradebook history file")
+                yield f"<tr class='tb-danger'><td>{err}</td></tr>"
+
+    @staticmethod
+    @transaction.atomic
+    def _process_dataframe(df, module):
+        """Import one history dataframe using bulk lookups and database writes."""
+        required = {"Date", "Attempt Activity", "Username", "Column", "Value"}
+        missing = required.difference(df.columns)
+        if missing:
+            raise ValidationError(f"Missing required columns: {', '.join(sorted(missing))}")
+
+        data = df.loc[:, list(required)].copy()
+        data["Date"] = pd.to_datetime(data["Date"], errors="coerce")
+        data["AttemptDate"] = pd.to_datetime(data["Attempt Activity"], errors="coerce")
+        invalid_dates = int(data["Date"].isna().sum())
+        data = data[data["Date"].notna()]
+
+        def localize(value, fallback):
+            if pd.isna(value):
+                return fallback
+            if value.tzinfo is None:
+                return TZ.localize(value)
+            return value.tz_convert(TZ)
+
+        data["Date"] = data["Date"].map(lambda value: localize(value, value))
+        data["AttemptDate"] = [
+            localize(attempted, modified) for attempted, modified in zip(data["AttemptDate"], data["Date"])
+        ]
+
+        usernames = set(data["Username"].dropna().astype(str))
+        users = Account.objects.filter(username__in=usernames).in_bulk(field_name="username")
+
+        # History exports identify tests by gradebook column name. Fetch all
+        # mappings once; priority ordering gives deterministic handling of aliases.
+        columns = (
+            GradebookColumn.objects.filter(module=module, test__isnull=False, name__in=data["Column"].unique())
+            .select_related("test")
+            .order_by("-priority")
+        )
+        tests = {column.name: column.test for column in columns}
+        # Older imports did not always create GradebookColumn records.
+        for test in Test.objects.filter(module=module):
+            tests.setdefault(test.name, test)
+            tests.setdefault(test.test_id, test)
+
+        unknown_users = usernames.difference(users)
+        column_names = set(data["Column"].dropna().astype(str))
+        unknown_tests = column_names.difference(tests)
+        data = data[data["Username"].astype(str).isin(users) & data["Column"].astype(str).isin(tests)]
+
+        pairs = {(users[str(row.Username)].pk, tests[str(row.Column)].pk) for row in data.itertuples()}
+        existing_scores = Test_Score.objects.filter(
+            user_id__in={pair[0] for pair in pairs}, test_id__in={pair[1] for pair in pairs}
+        )
+        score_map = {(score.user_id, score.test_id): score for score in existing_scores}
+        missing_scores = [
+            Test_Score(user_id=user_id, test_id=test_id)
+            for user_id, test_id in pairs
+            if (user_id, test_id) not in score_map
+        ]
+        Test_Score.objects.bulk_create(missing_scores, ignore_conflicts=True)
+        score_map = {
+            (score.user_id, score.test_id): score
+            for score in Test_Score.objects.filter(
+                user_id__in={pair[0] for pair in pairs}, test_id__in={pair[1] for pair in pairs}
+            )
+        }
+
+        rows = []
+        attempt_ids = set()
+        for row in data.itertuples():
+            attempt_id = f"{row.Column}:{row.Username}:{row.AttemptDate}"
+            attempt_ids.add(attempt_id)
+            rows.append((row, attempt_id))
+        existing_attempts = Test_Attempt.objects.in_bulk(attempt_ids, field_name="attempt_id")
+        pending = {}
+        unchanged = 0
+        for row, attempt_id in rows:
+            score = score_map[(users[str(row.Username)].pk, tests[str(row.Column)].pk)]
+            attempt = pending.get(attempt_id) or existing_attempts.get(attempt_id)
+            if attempt is None:
+                attempt = Test_Attempt(attempt_id=attempt_id, test_entry=score)
+            elif attempt.score is not None and not np.isnan(attempt.score) and pd.isna(row.Value):
+                unchanged += 1
+                continue
+            attempt.score = row.Value
+            attempt.modified = row.Date
+            attempt.attempted = row.AttemptDate
+            pending[attempt_id] = attempt
+
+        created = [attempt for attempt in pending.values() if attempt.pk is None]
+        updated = [attempt for attempt in pending.values() if attempt.pk is not None]
+        Test_Attempt.objects.bulk_create(created)
+        Test_Attempt.objects.bulk_update(updated, ["score", "modified", "attempted"])
+
+        # Test_Attempt.save() normally performs this for every row. Recalculate
+        # once per affected student/test after all of its attempts are present.
+        affected_score_ids = {attempt.test_entry_id for attempt in pending.values()}
+        for score in Test_Score.objects.filter(pk__in=affected_score_ids).select_related("test", "user"):
+            score.save()
+
+        return {
+            "rows": len(df),
+            "created": len(created),
+            "updated": len(updated),
+            "unchanged": unchanged,
+            "unknown_users": unknown_users,
+            "unknown_tests": unknown_tests,
+            "invalid_dates": invalid_dates,
+        }
 
 
 class TestResultColumn(Column):
@@ -599,7 +691,7 @@ class ShowAllTestResultsViiew(IsSuperuserViewMixin, BaseShowTestResultsView):
             Account.objects.filter(module_enrollments__in=enroillments)
             .annotate(status=Subquery(status))
             .select_related("programme")
-            .prefetch_related("test_results")
+            .prefetch_related("test_results__test")
             .order_by("last_name", "first_name")
         )
         return qs
@@ -616,7 +708,7 @@ class ShowTutorTestResultsViiew(IsStaffViewMixin, BaseShowTestResultsView):
             Account.objects.filter(module_enrollments__in=enroillments, tutorial_group__tutor=self.request.user)
             .annotate(status=Subquery(status))
             .select_related("programme")
-            .prefetch_related("test_results")
+            .prefetch_related("test_results__test")
             .order_by("last_name", "first_name")
         )
         return qs
@@ -635,8 +727,8 @@ class ShowTestResults(RedirectView):
         return StudentSummaryView
 
 
-class GenerateModuleMarksheetView(IsSuperuserViewMixin, FormView):
-    """Handles uploading the full Gtradebook."""
+class GenerateModuleMarksheetView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
+    """Handles creating a module marksheet from the database."""
 
     template_name = "minerva/generate_marksheet.html"
     form_class = ModuleSelectForm
@@ -648,7 +740,32 @@ class GenerateModuleMarksheetView(IsSuperuserViewMixin, FormView):
         return module.generate_marksheet()
 
 
-class StudentPerformanceSpreadsheetView(IsSuperuserViewMixin, FormView):
+class CompleteModuleMarksheetView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
+    """Handles adding VITQALs marks to a module markshgeet."""
+
+    template_name = "minerva/complete_marksheet.html"
+    form_class = TestImportForm
+    success_url = "/minerva/complete_marksheet/"
+
+    def form_valid(self, form):
+        """Respond with a marksheet for the selected module.
+
+        Notes:
+            4. Locate a sheet with a ttle VITALs or the first sheet.
+            5. Fill in the VITALs as the components, set weighting to 100%
+            6. Locate SIDs column
+            7. For SID in SIDs, for VITAL in VITALs, fill in pass/fails (same logic as generate_spreadsheet)
+            8. Reexpoort spreadsheet.
+        """
+
+        module = form.cleaned_data["module"]
+        filename = self.request.FILES.getlist("upload_file")[0].file.name
+        spreadsheet = Spreadsheet(filename, blank=True)
+        spreadsheet.fill_in(module)
+        return spreadsheet.respond()
+
+
+class StudentPerformanceSpreadsheetView(ScopedModuleFormViewMixin, IsSuperuserViewMixin, FormView):
     """Make a pandas dataframe of student performance and stream it to the user."""
 
     template_name = "minerva/generate_performance_spreadheet.html"
@@ -670,7 +787,19 @@ class StudentPerformanceSpreadsheetView(IsSuperuserViewMixin, FormView):
             "Required Work": "required_tests",
         }
         rows = []
-        for student in module.students.all():
+        # Optimize query by prefetching all related test and vital data to avoid N+1 queries
+        students = module.students.prefetch_related(
+            "passed_tests",
+            "failed_tests",
+            "passed_labs",
+            "failed_labs",
+            "passed_coding",
+            "failed_coding",
+            "passed_vitals",
+            "failed_vitals",
+            "required_tests",
+        )
+        for student in students:
             data = {"Student": student.display_name, "SID": student.number, "Programme": student.programme}
             for col, attr in cols.items():
                 data[col] = ",\n".join([str(x) for x in getattr(student, attr).all()])
@@ -704,6 +833,12 @@ class TestDetailView(IsStudentViewixin, DetailView):
     slug_url_kwarg = "pk"
     model = Test
     context_object_name = "test"
+
+    def get_queryset(self):
+        """Return tests visible to the current staff member or student."""
+        if self.request.user.is_staff or self.request.user.is_superuser:
+            return Test.objects.filter(module__in=scoped_modules_for_user(self.request.user))
+        return Test.objects.filter(module__student_enrollments__student=self.request.user).distinct()
 
     def get_context_data(self, **kwargs):
         """Get plots as extra context data."""
@@ -752,7 +887,7 @@ class ModuleAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Module.objects.none()
 
-        qs = Module.objects.all()
+        qs = autocomplete_modules_for_user(self.request.user)
 
         if self.q:
             qs = qs.filter(Q(name__icontains=self.q) | Q(code__icontains=self.q))
@@ -769,7 +904,7 @@ class TestAutocomplete(autocomplete.Select2QuerySetView):
         if not self.request.user.is_authenticated:
             return Test.objects.none()
 
-        qs = Test.objects.all()
+        qs = Test.objects.filter(module__in=autocomplete_modules_for_user(self.request.user))
 
         if self.q:
             qs = qs.filter(Q(name__icontains=self.q) | Q(description__icontains=self.q))
@@ -777,7 +912,7 @@ class TestAutocomplete(autocomplete.Select2QuerySetView):
         return qs.order_by("module__code", "release_date")
 
 
-class TestResultsBarChartView(IsStaffViewMixin, FormView):
+class TestResultsBarChartView(ScopedModuleFormViewMixin, IsStaffViewMixin, FormView):
     """Most of the machinery to show a table of student test results."""
 
     form_class = ModuleSelectPlotForm

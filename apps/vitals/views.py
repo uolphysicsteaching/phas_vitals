@@ -5,12 +5,12 @@ from collections import namedtuple
 
 # Django imports
 # Create your views here.
-from django.core.exceptions import ObjectDoesNotExist
 from django.db.models import OuterRef, Q, Subquery
 from django.utils.html import format_html
 from django.views.generic import DetailView, FormView
 
 # external imports
+import numpy as np
 from accounts.models import Account
 from accounts.views import StudentSummaryView
 from dal import autocomplete
@@ -19,8 +19,11 @@ from django_tables2.columns import Column
 from django_tables2.paginators import LazyPaginator
 from htmx_views.views import HTMXProcessMixin
 from matplotlib import pyplot as plt
-from minerva.forms import VITALsModuleSelectForm as ModuleSelectForm
-from minerva.models import ModuleEnrollment
+from minerva.forms import (
+    AssessmentModuleSelectForm,
+    VITALsModuleSelectForm as ModuleSelectForm,
+)
+from minerva.models import ModuleEnrollment, SummaryScore
 from util.http import svg_data
 from util.tables import BaseTable
 from util.views import (
@@ -185,7 +188,10 @@ class Row_Dict:
             module: The module object to filter results by.
         """
         self.student = student
-        self.vital_results = student.vital_results.filter(vital__module=module).all()
+        # Convert to list to avoid multiple database hits
+        self.vital_results = list(student.vital_results.filter(vital__module=module))
+        # Build a dict for faster lookup
+        self.vital_results_dict = {vr.vital.pk: vr for vr in self.vital_results}
         self.vitals = vitals
         dd = self.__dict__
 
@@ -210,16 +216,13 @@ class Row_Dict:
             case "status":
                 return self.student.status
             case "Overall":
-                if self.vital_results.count() != len(self.vitals):
+                if len(self.vital_results) != len(self.vitals):
                     return {"passed": None}
-                if self.vital_results.filter(passed=False).count() > 0:
+                if any(not vr.passed for vr in self.vital_results):
                     return {"passed": False}
                 return {"passed": True}
             case vital if vital in self.vitals:
-                try:
-                    return self.vital_results.get(vital__pk=self.vitals[vital])
-                except ObjectDoesNotExist:
-                    return None
+                return self.vital_results_dict.get(self.vitals[vital])
             case _:
                 return False
 
@@ -237,7 +240,7 @@ class ShowAllVitalResultsView(IsSuperuserViewMixin, BaseShowvitalResults):
             Account.objects.filter(module_enrollments__in=enroillments)
             .annotate(status=Subquery(status))
             .select_related("programme")
-            .prefetch_related("vital_results")
+            .prefetch_related("vital_results__vital")
             .order_by("last_name", "first_name")
         )
         return qs
@@ -256,7 +259,7 @@ class ShowTutorVitalResultsView(IsStaffViewMixin, BaseShowvitalResults):
             Account.objects.filter(module_enrollments__in=enroillments, tutorial_group__tutor=self.request.user)
             .annotate(status=Subquery(status))
             .select_related("programme")
-            .prefetch_related("vital_results")
+            .prefetch_related("vital_results__vital")
             .order_by("last_name", "first_name")
         )
         return qs
@@ -322,3 +325,60 @@ class VITALAutocomplete(autocomplete.Select2QuerySetView):
         if self.q:
             qs = qs.filter(Q(name__icontains=self.q) | Q(VITAL_ID__icontains=self.q)).order_by("VITAL_ID")
         return qs
+
+
+class VITALsCDFPlotView(IsStaffViewMixin, FormView):
+    """Make a CDF plot of the VITALs status for a module."""
+
+    form_class = AssessmentModuleSelectForm
+    template_name = "vitals/module_cdf.html"
+
+    def form_valid(self, form):
+        """Update self.module with the module selected in the form."""
+        self.module = form.cleaned_data["module"]
+        if self.module is not None:
+            self.category = self.module.categories.filter(text="VITALs").first()
+            self.scores = SummaryScore.objects.filter(category=self.category, student__is_active=True).values_list(
+                "score", flat=True
+            )
+        else:
+            self.scores = None
+        return self.render_to_response(self.get_context_data())
+
+    def get_context_data(self, **kwargs):
+        """Get the cohort into context from the slug."""
+        context = super().get_context_data(**kwargs)
+        context["module"] = getattr(self, "module", None)
+        context["category"] = getattr(self, "category", None)
+        if getattr(self, "scores", None):
+            context["plot"] = self._make_plot()
+        return context
+
+    def _prepare_plot(self):
+        """Get aset of axes ready for plotting."""
+        fig = plt.figure()
+        ax = fig.add_subplot(111)
+        return fig, ax
+
+    def _make_plot(self):
+        """Make a cumulative distribution plot."""
+        figure, ax = self._prepare_plot()
+        entries = np.array(self.scores).ravel()
+        x = np.linspace(0, 101, 102)
+        if len(entries) > 4:  # Insufficient entries to compute a cdf
+            y = np.array([100 * len(entries[entries >= ix]) / len(entries) for ix in x])
+            plt.step(x, y, linewidth=2, label="VITALs")
+            perfect = y[x < 100].min()
+            plt.hlines(perfect, 0, 100, "green")
+            plt.text(0, perfect + (-5 if perfect > 50 else 5), f"{perfect:.1f}%")
+            good = y[x < 90].min()
+            plt.hlines(good, 0, 100, "orange")
+            plt.text(0, good + (-5 if good > 50 else 5), f"{good:.1f}%")
+
+            plt.xlim(0, 105)
+
+        ax.legend(fontsize="small", loc="upper right")
+        ax.set_xlabel("Student VITAL completion %")
+        ax.set_ylabel("% students getting this mark or better")
+        ax.set_title("VILTALs Completion  Cumulative Distribution")
+        return ImageData(svg_data(figure, base64=True), alt=f"Summary pass/fail for all {self.category.text}")

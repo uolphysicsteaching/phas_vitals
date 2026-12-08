@@ -31,3 +31,4 @@ except Exception as err:
         traceback.print_exc()
         os.kill(os.getpid(), signal.SIGINT)
         time.sleep(2.5)
+    raise

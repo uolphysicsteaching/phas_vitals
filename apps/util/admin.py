@@ -9,6 +9,8 @@ from django.apps import apps
 from django.contrib import admin, messages
 from django.db.models import Model
 from django.http import HttpResponseRedirect
+from django.shortcuts import resolve_url
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext_lazy as _
 
 # external imports
@@ -123,6 +125,18 @@ def patch_admin(model, **kargs):
                 setattr(model_admin, attr, value)
 
 
+def safe_referer(request, default="/admin/"):
+    """Return a validated local referer URL or a safe fallback."""
+    referer = request.META.get("HTTP_REFERER")
+    if referer and url_has_allowed_host_and_scheme(
+        referer,
+        allowed_hosts={request.get_host()},
+        require_https=request.is_secure(),
+    ):
+        return referer
+    return resolve_url(default)
+
+
 # Register your models here.
 
 
@@ -185,10 +199,10 @@ class CustomTreeAdmin(TreeAdmin):
 class APIKeyAdmin(ImportExportModelAdmin):
     """Admin class to manage the API Keys."""
 
-    list_display = ["short_key", "is_active", "created", "comment"]
+    list_display = ["identifier", "short_key", "is_active", "created", "comment"]
     list_filter = ["is_active", "created"]
     suit_list_filter_horizontal = list_filter
-    search_fields = ["comment"]
+    search_fields = ["identifier", "comment"]
     actions = ["create_new"]
 
     @describe("Shortented version of the key value")
@@ -217,8 +231,12 @@ class APIKeyAdmin(ImportExportModelAdmin):
         """
         for _ in queryset.all():
             obj = APIKey.new()
-        self.message_user(request, f"Created: {obj}", messages.SUCCESS)
-        return HttpResponseRedirect(request.META.get("HTTP_REFERER", "/admin/"))
+        self.message_user(
+            request,
+            f"Created API key {obj.identifier}: {getattr(obj, '_plaintext_key', '[hidden]')}",
+            messages.SUCCESS,
+        )
+        return HttpResponseRedirect(safe_referer(request))
 
 
 override_tree_admin(CustomTreeAdmin)
@@ -236,11 +254,19 @@ class StudentListFilter(admin.SimpleListFilter):
     parameter_name = "student"
 
     def lookups(self, request, model_admin):
-        """Return a sorted list of student names."""
+        """Return a sorted list of student names.
+
+        Returns:
+            (tuple): A tuple of (username, display_name) tuples for student options.
+        """
         filt = {}
         filt.update({"groups__name": "Student"})
-        res = Account.objects.filter(**filt).order_by("last_name", "first_name")
-        return tuple([(user.username, user.display_name) for user in res.all()])
+        students = (
+            Account.objects.filter(**filt)
+            .order_by("last_name", "first_name")
+            .values_list("username", "first_name", "last_name")
+        )
+        return tuple([(username, f"{first} {last}") for username, first, last in students])
 
     def queryset(self, request, queryset):
         """Return the object with a student of the right username."""
@@ -266,11 +292,19 @@ class StaffListFilter(admin.SimpleListFilter):
     parameter_name = "staff"
 
     def lookups(self, request, model_admin):
-        """Return a sorted list of student names."""
+        """Return a sorted list of staff names.
+
+        Returns:
+            (tuple): A tuple of (username, display_name) tuples for staff options.
+        """
         filt = {}
         filt.update({"is_staff": True})
-        res = Account.objects.filter(**filt).order_by("last_name", "first_name")
-        return tuple([(user.username, user.display_name) for user in res.all()])
+        staff = (
+            Account.objects.filter(**filt)
+            .order_by("last_name", "first_name")
+            .values_list("username", "first_name", "last_name")
+        )
+        return tuple([(username, f"{first} {last}") for username, first, last in staff])
 
     def queryset(self, request, queryset):
         """Return the object with a student of the right username."""

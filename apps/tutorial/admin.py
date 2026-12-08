@@ -1,6 +1,18 @@
+# Python imports
+import csv
+from io import StringIO
+
 # Django imports
 from django import forms
-from django.contrib.admin import SimpleListFilter, StackedInline, register
+from django.contrib.admin import (
+    ModelAdmin,
+    RelatedOnlyFieldListFilter,
+    SimpleListFilter,
+    StackedInline,
+    action,
+    register,
+)
+from django.http import StreamingHttpResponse
 
 # external imports
 from accounts.models import Account
@@ -16,9 +28,12 @@ from util.admin import (
 from . import resources
 from .forms import TutorialAssignmentForm
 from .models import (
+    Answer,
     Attendance,
     Meeting,
     MeetingAttendance,
+    MeetingQuestion,
+    Question,
     Session,
     SessionType,
     Tutorial,
@@ -42,9 +57,13 @@ class TutorialListFilter(SimpleListFilter):
     parameter_name = "tutorial"
 
     def lookups(self, request, model_admin):
-        """Return a sorted list of Tutor group names."""
-        res = Tutorial.objects.all().order_by("-cohort__name", "code")
-        return tuple([(x.code, x) for x in res])
+        """Return a sorted list of Tutor group names.
+
+        Returns:
+            (tuple): A tuple of (code, display_string) tuples for tutorial options.
+        """
+        tutorials = Tutorial.objects.all().order_by("-cohort__name", "code").values_list("code", "code")
+        return tuple(tutorials)
 
     def queryset(self, request, queryset):
         """Return the object with a student of the right username."""
@@ -68,7 +87,13 @@ class TutorialAssignmentAdmin(ImportExportModelAdmin):
     """Admin class for Tutorial Assignment."""
 
     list_display = ("tutorial", "student")
-    list_filter = ("tutorial", StudentListFilter)
+    list_filter = (
+        ("tutorial__cohort", RelatedOnlyFieldListFilter),
+        ("tutorial__tutor", RelatedOnlyFieldListFilter),
+        ("student__module_enrollments__module", RelatedOnlyFieldListFilter),
+        "tutorial",
+        StudentListFilter,
+    )
     search_fields = [
         "student__first_name",
         "student__last_name",
@@ -78,6 +103,7 @@ class TutorialAssignmentAdmin(ImportExportModelAdmin):
         "tutorial__code",
         "tutorial__tutor__last_name",
     ]
+    list_select_related = ("tutorial", "tutorial__tutor", "student")
     form = TutorialAssignmentForm
 
     def get_export_resource_class(self):
@@ -143,6 +169,7 @@ class TutorialAdminInline(StackedInline):
     max_num = 2
     form = TutorialAdminInlineForm
     fk_name = "tutor"
+    show_change_link = True
 
 
 class TutorialAssignmentInline(StackedInline):
@@ -153,6 +180,7 @@ class TutorialAssignmentInline(StackedInline):
     verbose_name_plural = "Tutees"
     extra = 1
     form = TutorialAssignmentInlineForm
+    show_change_link = True
 
 
 class AltTutorialAssignmentInline(StackedInline):
@@ -162,6 +190,13 @@ class AltTutorialAssignmentInline(StackedInline):
     verbose_name = "Tutor"
     extra = 0
     form = AltTutorialAssignmentInlineForm
+    autocomplete_fields = ("tutorial",)
+    readonly_fields = ("student",)
+    show_change_link = True
+
+    def get_queryset(self, request):
+        """Load the tutorial and tutor used by the row label in one query."""
+        return super().get_queryset(request).select_related("student", "tutorial", "tutorial__tutor")
 
 
 add_inlines(Account, AltTutorialAssignmentInline, "tutorial_group_assignment")
@@ -181,6 +216,8 @@ class TutorialAdmin(ImportExportModelAdmin):
         "code",
         "students__number",
     ]
+    list_select_related = ("tutor", "cohort")
+    actions = ("export_minerva_groups",)
 
     form = TutorialAdminForm
     inlines = (TutorialAssignmentInline,)
@@ -192,6 +229,25 @@ class TutorialAdmin(ImportExportModelAdmin):
     def get_import_resource_class(self):
         """Set the import resource class."""
         return resources.TutorialsResource
+
+    @action(description="Export Minerva Groups")
+    def export_minerva_groups(self, request, queryset):
+        """Export selected tutorial groups in the Minerva group CSV format."""
+
+        def rows():
+            """Stream encoded CSV rows without retaining the full export in memory."""
+            csvfile = StringIO()
+            writer = csv.writer(csvfile)
+            for row in resources.minerva_tutorial_group_rows(queryset):
+                writer.writerow(row)
+                csvfile.seek(0)
+                yield csvfile.read()
+                csvfile.seek(0)
+                csvfile.truncate()
+
+        response = StreamingHttpResponse(rows(), content_type="text/csv")
+        response["Content-Disposition"] = 'attachment; filename="Tutorial Groups.csv"'
+        return response
 
 
 @register(SessionType)
@@ -218,6 +274,7 @@ class SessionAdmin(ImportExportModelAdmin):
     list_display = ("cohort", "semester", "name", "start", "end")
     list_filter = (CohortListFilter, "semester", "name", "start", "end")
     search_fields = ("name", "cohort__name")
+    list_select_related = ("cohort",)
 
     def get_export_resource_class(self):
         """Set the export resource class."""
@@ -233,7 +290,14 @@ class AttendanceAdmin(ImportExportModelAdmin):
     """Tutorial Attendance Admin Class."""
 
     list_display = ("student", "session", "type", "score")
-    list_filter = (StudentListFilter, CohortListFilter, TutorialListFilter, "session", "type", "score")
+    list_filter = (
+        StudentListFilter,
+        CohortListFilter,
+        TutorialListFilter,
+        "session",
+        "type",
+        "score",
+    )
     search_fields = (
         "student__first_name",
         "student__last_name",
@@ -242,6 +306,7 @@ class AttendanceAdmin(ImportExportModelAdmin):
         "session__name",
         "type__name",
     )
+    list_select_related = ("student", "session", "session__cohort", "type")
 
     def get_export_resource_class(self):
         """Set the export resource class."""
@@ -252,12 +317,72 @@ class AttendanceAdmin(ImportExportModelAdmin):
         return resources.AttendanceResource
 
 
+class MeetingQuestionInline(StackedInline):
+    """Edit the ordered prompts belonging to a meeting template."""
+
+    model = MeetingQuestion
+    extra = 1
+    autocomplete_fields = ("question",)
+    show_change_link = True
+
+
+class AnswerInline(StackedInline):
+    """Display answers associated with a meeting record."""
+
+    model = Answer
+    extra = 0
+    autocomplete_fields = ("question",)
+    show_change_link = True
+
+
+@register(MeetingQuestion)
+class MeetingQuestionAdmin(ModelAdmin):
+    """Manage an ordered question linked to a meeting template."""
+
+    list_display = ("meeting", "position", "question")
+    list_filter = ("meeting",)
+    search_fields = ("meeting__name", "meeting__module__code", "question__text")
+    list_select_related = ("meeting", "meeting__module", "question")
+    autocomplete_fields = ("meeting", "question")
+
+
+@register(Answer)
+class AnswerAdmin(ModelAdmin):
+    """Manage an answer belonging to a submitted meeting record."""
+
+    list_display = ("attendance", "question")
+    list_filter = ("question__type",)
+    search_fields = (
+        "attendance__student__first_name",
+        "attendance__student__last_name",
+        "attendance__student__username",
+        "attendance__meeting__name",
+        "question__text",
+    )
+    list_select_related = (
+        "attendance",
+        "attendance__student",
+        "attendance__meeting",
+        "question",
+    )
+    autocomplete_fields = ("attendance", "question")
+
+
+@register(Question)
+class QuestionAdmin(ImportExportModelAdmin):
+    """Manage reusable meeting prompts."""
+
+    list_display = ("text", "type")
+    list_filter = ("type",)
+    search_fields = ("text",)
+
+
 @register(MeetingAttendance)
 class MeetingAttendanceAdmin(ImportExportModelAdmin):
     """Admin class for Meeting Attendance."""
 
-    list_display = ("student", "meeting", "tutor", "submitted")
-    list_filter = (StudentListFilter, "meeting", StaffListFilter, "submitted")
+    list_display = ("student", "meeting", "status", "flag", "staff", "updated_at")
+    list_filter = ("flag", "meeting", "status", "staff", "updated_at")
     search_fields = (
         "student__first_name",
         "student__last_name",
@@ -265,6 +390,13 @@ class MeetingAttendanceAdmin(ImportExportModelAdmin):
         "student__number",
         "meeting__name",
     )
+    list_select_related = (
+        "student",
+        "meeting",
+        "meeting__module",
+        "staff",
+    )
+    inlines = (AnswerInline,)
 
     def get_export_resource_class(self):
         """Set the export resource class."""
@@ -279,9 +411,11 @@ class MeetingAttendanceAdmin(ImportExportModelAdmin):
 class MeetingAdmin(ImportExportModelAdmin):
     """Admin class for tutorial meetings."""
 
-    list_display = ("name", "cohort", "due_date")
-    list_filter = ("name", CohortListFilter, "due_date")
-    search_fields = ("name", "cohort__name")
+    list_display = ("name", "module", "due_semester", "due_week")
+    list_filter = ("name", "module", "due_semester", "due_week")
+    search_fields = ("name", "module__code", "module__name")
+    list_select_related = ("module",)
+    inlines = (MeetingQuestionInline,)
 
     def get_export_resource_class(self):
         """Set the export resource class."""

@@ -17,8 +17,9 @@ from ajax_select import urls as ajax_select_urls
 
 # app imports
 from .api import router
-from .settings.production import PROJECT_ROOT
 from .views import E403View, E404View, E500View, HomeView, HtmxLogoutView
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Set Error handlers
 handler404 = E404View.as_view()
@@ -31,6 +32,7 @@ urlpatterns = [
     # url(r'^blog/', include('blog.urls')),
     path("", HomeView.as_view()),
     path("ajax_select/", include(ajax_select_urls)),
+    path("chaining/", include("smart_selects.urls")),
     path("riaradh/", admin.site.urls),
     path("api/", include(router.urls)),
     path("api-auth/", include("rest_framework.urls")),
@@ -40,6 +42,7 @@ urlpatterns = [
     path("o/", include("oauth2_provider.urls", namespace="oauth2_provider")),
     path("oauth2/", include("django_auth_adfs.urls")),
     path("tinymce/", include("tinymce.urls")),
+    path(f"htmx_views/", include(f"htmx_views.urls")),
 ]
 
 # Add urls path for all the apps

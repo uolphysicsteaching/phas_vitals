@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Import-Export Resources for util app."""
+
 # external imports
-from import_export import fields, resources, widgets
+from import_export import resources
 
 # app imports
 from .models import APIKey
@@ -12,3 +13,5 @@ class APIKeyResource(resources.ModelResource):
 
     class Meta:
         model = APIKey
+        fields = ("identifier", "is_active", "created", "comment")
+        export_order = fields

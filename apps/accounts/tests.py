@@ -3,7 +3,6 @@
 # Django imports
 from django.contrib.auth import get_user_model
 from django.db.utils import IntegrityError
-from django.utils import timezone
 
 # external imports
 import pytest
@@ -72,13 +71,17 @@ class TestCohort:
 
         Examples:
             >>> cohort = Cohort.objects.create(name="test")
-            >>> assert int(cohort) is None
+            >>> int(cohort)
+            Traceback (most recent call last):
+                ...
+            TypeError: __int__ returned non-int (type NoneType)
         """
         # external imports
         from accounts.models import Cohort
 
         cohort = Cohort.objects.create(name="test")
-        assert int(cohort) is None
+        with pytest.raises(TypeError):
+            int(cohort)
 
     def test_cohort_current(self):
         """Test getting current cohort.

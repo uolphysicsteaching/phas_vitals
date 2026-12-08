@@ -1,9 +1,11 @@
 # Python imports
 """Models for integration with minerva."""
+
 # Python imports
 import logging
 import re
 from datetime import datetime, timedelta
+from functools import cached_property
 from os import path
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,16 +14,17 @@ from zoneinfo import ZoneInfo
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import DEFAULT_DB_ALIAS, models, transaction
-from django.db.models import F, Q
+from django.db.models import F, Prefetch, Q
 from django.forms import ValidationError
 from django.utils import timezone as tz
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 
 # external imports
 import numpy as np
 import pytz
 from accounts.models import Account, School
 from constance import config
+from smart_selects.db_fields import ChainedForeignKey
 from util.models import patch_model
 from util.spreadsheet import Spreadsheet
 
@@ -99,6 +102,62 @@ def vital_qs_to_html(queryset, user):
             {vital.name} ({vital.module.code})</a></li>\n"""
     ret += "</ul>\n"
     return format_html(ret)
+
+
+def match_column_to_test(column, module):
+    """Match a GradebookColumn to a test if possible."""
+    if column.category is None:  # No category on column, so can't be assigned to a test automatically.
+        return False
+    column_data = module.column_data
+    if column.gradebook_id not in column_data:
+        return False
+    # First try to match column to existing Test
+    search = column.category.search
+    # Django's ORM doesn't support named groups, so rewrite regex to remove them.
+    # Firsttry to locate an ID int he name:
+    match = re.search(search, column.name)
+    if not match or "name" not in match.groupdict():  # can't go further
+        return False
+
+    if not column.test:
+        test_id = match.groupdict().get("id", match.groupdict().get("name"))
+
+        # Get or create the test with the correct module and test_id
+        try:
+            test = Test.objects.get(test_id=test_id, module=module)
+            test.category = column.category
+            test.name = match.groupdict().get("name")
+        except Test.DoesNotExist:
+            try:
+                name = match.groupdict().get("name")
+                test = Test.objects.get(name=name, module=module)
+                test.category = column.category
+            except Test.DoesNotExist:
+                test = Test(
+                    module=module,
+                    test_id=test_id,
+                    name=match.groupdict().get("name"),
+                    category=column.category,
+                )
+                possible_score = column_data[column.gradebook_id].get("score", {}).get("possible")
+                if possible_score is not None:
+                    test.score_possible = possible_score
+        test.save()
+    else:
+        test = column.test
+    return test
+
+
+def _max_score(attempts):
+    """Return a maximum value from a queryset of test attempts."""
+    scores = np.array(attempts.values_list("score", flat=True))
+    if scores.size == 0:
+        return np.nan
+
+    mask = ~np.isreal(scores)  # True for non-numeric entries
+    scores = scores.astype(float)  # convert numeric ones; others become errors later
+    scores[mask] = np.nan
+    return np.nanmax(scores)
 
 
 class ModuleManager(models.Manager):
@@ -304,7 +363,9 @@ class Module(models.Model):
         with transaction.atomic():
             keep.bulk_update(keep, ["user_id"])
         keep_students = set([x[0] for x in keep.values_list("student_id")])
-        for module in self.sub_modules.all():
+        # Prefetch sub_modules and their student_enrollments to avoid N+1 queries
+        sub_modules = self.sub_modules.prefetch_related("student_enrollments").all()
+        for module in sub_modules:
             mod_students = set([x[0] for x in module.student_enrollments.all().values_list("student_id")])
             to_add = keep_students - mod_students
             to_add = (
@@ -324,6 +385,7 @@ class Module(models.Model):
             .order_by("student__number")
             .exclude(student__is_staff=True)
             .exclude(student__is_superuser=True)
+            .exclude(locked=True)
         )
         add = (
             Account.objects.filter(number__in=data.keys())
@@ -341,6 +403,7 @@ class Module(models.Model):
                     .order_by("student__number")
                     .exclude(student__is_staff=True)
                     .exclude(student__is_superuser=True)
+                    .exclude(locked=True)
                 )
                 logger.debug(f"Dropping {sub_drop.count()} enrollments from {module}")
                 sub_drop.delete()
@@ -388,9 +451,16 @@ class Module(models.Model):
             return None
         try:
             if grades:
-                for test in self.tests.all():
-                    test.grades_from_columns()
-                    test.attempts_from_columns()
+                tests_qs = self.tests.prefetch_related(
+                    Prefetch(
+                        "columns",
+                        queryset=GradebookColumn.objects.order_by("priority"),
+                        to_attr="_ordered_columns",
+                    )
+                )
+                for test in tests_qs:
+                    test.grades_from_columns(columns=test._ordered_columns)
+                    test.attempts_from_columns(columns=test._ordered_columns)
         except (OSError, IOError):
             return None
         return True
@@ -407,8 +477,14 @@ class Module(models.Model):
         """Check to see whether all the columns for a test are in the json or not."""
         if not self.data_ready:  # Don;'t do anything if we don't have data
             return
-        for test in self.tests.all():
-            test.remove_columns_not_in_json(remove_column=remove_column)
+        blobs = json.get_blob_list()
+        for column in self.gradebook_columns.all().order_by("priority"):
+            if column.json_attempts_file not in blobs and column.json_grades_file not in blobs:
+                if remove_column:
+                    column.delete()
+                else:
+                    column.test = None
+                    column.save()
 
 
 class TestCategory(models.Model):
@@ -490,8 +566,7 @@ class TestCategory(models.Model):
         renamed.bulk_update(renamed, ["text"])
 
         # Remove goneaway categories
-        gone = [x.pk for x in cls.objects.filter(module=module) if x.category_id not in categories]
-        cls.objects.filter(pk__in=gone).delete()
+        cls.objects.filter(module=module).exclude(category_id__in=categories.keys()).delete()
 
         # Create new category objects
         for category_id, title in categories.items():
@@ -500,7 +575,10 @@ class TestCategory(models.Model):
             category.save()
 
     def save(self, force_insert=False, force_update=False, using=DEFAULT_DB_ALIAS, update_fields=None):
-        """Set the label to be the text if the label is &nbsp;"""
+        """Initialise the sort order and set a default label."""
+        if self._state.adding and self.order == 0:
+            maximum_order = type(self).objects.using(using).aggregate(models.Max("order"))["order__max"] or 0
+            self.order = maximum_order + 1
         if not self.label:
             self.label = self.text[:40]
         super().save(force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields)
@@ -546,6 +624,7 @@ class ModuleEnrollment(models.Model):
     student = models.ForeignKey("accounts.Account", on_delete=models.CASCADE, related_name="module_enrollments")
     status = models.ForeignKey(StatusCode, on_delete=models.SET_DEFAULT, default="RE")
     user_id = models.CharField(max_length=20, blank=True, null=True)  # User_ID appears to be per module
+    locked = models.BooleanField(default=False, help_text="Do not delete this enrolment during module updates.")
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["module", "student"], name="Singleton EWnrollment on a module")]
@@ -559,6 +638,47 @@ class ModuleEnrollment(models.Model):
         if attempted.count() < vitals.count():
             return None
         return vitals.count() == passed.count()
+
+    def pass_all_vitals(self, locked_by, date_passed=None):
+        """Pass and lock all VITALs for the enrolled student on this module.
+
+        Args:
+            locked_by (Account):
+                The administrator making the manual award.
+            date_passed (datetime, optional):
+                The achievement date to use for results without one.
+
+        Returns:
+            (int):
+                The number of VITAL results created or updated.
+        """
+        # external imports
+        from vitals.models import VITAL_Result
+
+        if date_passed is None:
+            date_passed = tz.now()
+
+        result_count = 0
+        for vital in self.module.VITALS.all():
+            result, created = VITAL_Result.objects.get_or_create(
+                vital=vital,
+                user=self.student,
+                defaults={
+                    "passed": True,
+                    "date_passed": date_passed,
+                    "locked": True,
+                    "locked_by": locked_by,
+                },
+            )
+            if not created:
+                result.passed = True
+                result.locked = True
+                result.locked_by = locked_by
+                if result.date_passed is None:
+                    result.date_passed = date_passed
+                result.save(update_fields=("passed", "date_passed", "locked", "locked_by"))
+            result_count += 1
+        return result_count
 
     def __str__(self):
         """Prettier representation of the enrollment."""
@@ -616,9 +736,7 @@ class SummaryScore(models.Model):
         else:
             taken = tests.filter(results__user=self.student).distinct().order_by("id")
             not_taken = tests.exclude(results__user=self.student).distinct().filter(status="Overdue").order_by("id")
-            in_progress = tests.exclude(results__user=self.student).distinct().filter(status="Released").count()
             passed = taken.filter(results__passed=True, results__user=self.student).count()
-            failed = taken.exclude(results__passed=True, results__user=self.student).count()
             if taken.count() + not_taken.count() == 0:
                 self.score = np.nan
             else:
@@ -711,7 +829,19 @@ class Test(models.Model):
     suppress_numerical_score = models.BooleanField(
         default=False, blank=True, null=True, verbose_name="Do not reveal numerical score to students"
     )
-    category = models.ForeignKey(TestCategory, on_delete=models.SET_NULL, null=True, related_name="tests")
+    category = ChainedForeignKey(
+        TestCategory,
+        chained_field="module",  # field on THIS model
+        chained_model_field="module",  # field on TestCategory
+        show_all=False,
+        auto_choose=True,
+        sort=True,
+        on_delete=models.CASCADE,
+        related_name="tests",
+        blank=True,
+        null=True,
+    )
+
     score_possible = models.FloatField(default=100, verbose_name="Maximum possible score")
     passing_score = models.FloatField(null=True, blank=True, verbose_name="Passing score")
     grading_due = models.DateTimeField(blank=True, null=True, verbose_name="Minerva Due Date")
@@ -730,6 +860,9 @@ class Test(models.Model):
         null=True,
         help_text="Grades awaiting marking do not overwrite existing scores",
         verbose_name="Doin't replace grades with ungraded attempts",
+    )
+    locked = models.BooleanField(
+        default=False, blank=True, null=True, help_text="Do not update test from Minerva data."
     )
 
     class Meta:
@@ -776,12 +909,12 @@ class Test(models.Model):
         """Return a url for the detail page for this vital."""
         return f"/minerva/detail/{self.pk}/"
 
-    @property
+    @cached_property
     def attempts_json(self):
         """Match the filename for the test attempts."""
         return [x.json_attempts_file for x in self.columns.all().order_by("priority")]
 
-    @property
+    @cached_property
     def grades_json(self):
         """Match the filename for the test attempts."""
         return [x.json_grades_file for x in self.columns.all().order_by("priority")]
@@ -799,9 +932,9 @@ class Test(models.Model):
         """Ensure that all our columns have the same category and then set our category."""
         if self.pk is None:
             return
-        categories = np.unique(
-            [x[0] for x in self.columns.all().order_by("priority").values_list("category_id") if x[0] is not None]
-        )
+        # Cache columns query to avoid multiple database hits
+        ordered_columns = list(self.columns.all().order_by("priority"))
+        categories = np.unique([x.category_id for x in ordered_columns if x.category_id is not None])
         match categories.size:
             case 0:
                 pass
@@ -827,18 +960,27 @@ class Test(models.Model):
             for test_score in self.results.all():  # Update all test_scores for both passes and fails
                 test_score.save()
 
-    def attempts_from_columns(self):
+    def attempts_from_columns(self, columns=None):
         """Create a test attempts and test scores from the individual column hjson files."""
-        for column in self.columns.all().order_by("priority"):
+        if columns is None:
+            columns = self.columns.all().order_by("priority")
+        for column in columns:
             column.update_grades()
             logger.debug(f"Updated grades for column {column}")
             column.update_attempts()
             logger.debug(f"Updated attempts for column {column}")
 
-    def grades_from_columns(self):
+    def grades_from_columns(self, columns=None):
         """Create test scores from each columns json files."""
-        for column in self.columns.all().order_by("priority"):
+        if columns is None:
+            columns = self.columns.all().order_by("priority")
+        for column in columns:
             column.update_grades()
+
+    def recalculate_result_pass_statuses(self):
+        """Recalculate each existing result against the current passing score."""
+        for result in self.results.all():
+            result.save()
 
     def add_attempt(self, student, mark, date=None, text=None):
         """Add a Test_Attempt, including Test_Score as necessary."""
@@ -916,51 +1058,31 @@ class Test(models.Model):
         else:
             columns = [column]
         for column in columns:
-            if column.category is None:  # No category on column, so can't be assigned to a test automatically.
-                continue
-            if (dictionary := column_data.get(column.gradebook_id)) is None:  # No JSON column
-                continue
-            # First try to match column to existing Test
-            search = column.category.search
-            # Django's ORM doesn't support named groups, so rewrite regex to remove them.
-            # Firsttry to locate an ID int he name:
-            match = re.search(search, column.name)
-            if not match or "name" not in match.groupdict():  # can't go further
-                continue
-
-            if not column.test:
-                test_id = match.groupdict().get("id", match.groupdict().get("name"))
-
-                # Get or create the test with the correct module and test_id
-                try:
-                    test = Test.objects.get(test_id=test_id, module=module)
-                    test.category = column.category
-                    test.name = match.groupdict().get("name")
-                except Test.DoesNotExist:
-                    test = Test(
-                        module=module, test_id=test_id, name=match.groupdict().get("name"), category=column.category
-                    )
-                test.save()
-            else:
-                test = column.test
-
-            if test:  # We found, or created a test, so update test properties
+            test = match_column_to_test(column, module)
+            match test:
+                case False:
+                    continue
+                case Test():
+                    dictionary = column_data.get(column.gradebook_id)
+                    column.test = test
+                    column.save()
+                case _:
+                    raise TypeError(f"Got a {type(test)} {test} instead of a Test object.")
+            if test and not test.locked:  # We found, or created a test, so update test properties
                 test.grading_attemptsAllowed = dictionary.get("grading", {}).get("attemptsAllowed", None)
                 test.score_possible = dictionary.get("score", {}).get("possible", None)
-                if due := dictionary.get("grading", {}).get("due", None):
+                if (due := dictionary.get("grading", {}).get("due", None)) and not test.recommended_date:
                     due = due.replace(tzinfo=UK)
                     test.recommended_date = due
                     test.grading_due = due + timedelta(days=14)
                 else:
                     print(f"No due date for {test} {dictionary.get("grading",{}).get("due", None)}")
-                if modified := dictionary.get("modified", None):
+                if (modified := dictionary.get("modified", None)) and not test.release_date:
                     modified = modified.replace(tzinfo=UK)
                     test.release_date = modified
                 else:
                     print(f"No modified date for {test} {dictionary.get("modified",None)}")
                 test.save()
-                column.test = test
-                column.save()
 
     def remove_columns_not_in_json(self, remove_column=True):
         """Check to see whether all the columns for a test are in the json or not."""
@@ -980,12 +1102,30 @@ class GradebookColumn(models.Model):
     """A representation of a single column in Minerva Gradebook that links to a Test."""
 
     gradebook_id = models.CharField(max_length=255)
-    test = models.ForeignKey(
-        Test, on_delete=models.CASCADE, to_field="id", related_name="columns", blank=True, null=True
+    test = ChainedForeignKey(
+        Test,
+        chained_field="module",  # field on THIS model
+        chained_model_field="module",  # field on Test
+        show_all=False,
+        auto_choose=True,
+        sort=True,
+        on_delete=models.CASCADE,
+        related_name="columns",
+        blank=True,
+        null=True,
     )
     name = models.CharField(max_length=255, null=True)
-    category = models.ForeignKey(
-        TestCategory, on_delete=models.SET_NULL, blank=True, null=True, related_name="columns"
+    category = ChainedForeignKey(
+        TestCategory,
+        chained_field="module",  # field on THIS model
+        chained_model_field="module",  # field on TestCategory
+        show_all=False,
+        auto_choose=True,
+        sort=True,
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="columns",
     )
     module = models.ForeignKey(Module, on_delete=models.CASCADE, related_name="gradebook_columns")
     priority = models.IntegerField(
@@ -994,6 +1134,12 @@ class GradebookColumn(models.Model):
 
     class Meta:
         ordering = ["test__module__code", "test__name", "priority"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("module", "gradebook_id"),
+                name="gradebookcolumn_unique_module_gradebook_id",
+            )
+        ]
 
     def __str__(self):
         """Refer to a column."""
@@ -1069,6 +1215,13 @@ class GradebookColumn(models.Model):
         """Return string representation a natural key."""
         return str(self)
 
+    def _normalise_attempt_status(self, status, score):
+        """Treat a present numerical grade as completed."""
+        has_grade = score is not None and (score != 0 or not self.test.ignore_zero)
+        if status == "NeedsGrading" and has_grade:
+            return "Completed"
+        return status
+
     def update_attempts(self):
         """Update the TestAttempts from this Gradebook column."""
         for data in self.current_json_entries:
@@ -1086,7 +1239,8 @@ class GradebookColumn(models.Model):
             except Test_Attempt.DoesNotExist:
                 attempt = Test_Attempt(test_entry=result, attempt_id=f'{self.test.test_id}+{data["id"]}')
             attempt.score = data.get("score", None)
-            attempt.status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+            source_status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+            attempt.status = self._normalise_attempt_status(source_status, attempt.score)
             attempt.created = pytz.utc.localize(data.get("created", datetime.now()))
             attempt.attempted = pytz.utc.localize(data.get("attemptDate", datetime.now()))
             attempt.modified = pytz.utc.localize(data.get("modified", datetime.now()))
@@ -1133,12 +1287,14 @@ class GradebookColumn(models.Model):
                         attempt_id=f'{self.test.test_id}_{result.id}_{data.get("lastRelevantDate",tz.now()).strftime("%Y%m%d_%H%M%S")}',
                     )
                 attempt.score = score
-                attempt.status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+                source_status = data.get("status", "NeedsGrading" if attempt.score is None else "Completed")
+                attempt.status = self._normalise_attempt_status(source_status, attempt.score)
                 attempt.created = pytz.utc.localize(data.get("created", datetime.now()))
                 attempt.attempted = pytz.utc.localize(data.get("attemptDate", datetime.now()))
                 attempt.modified = pytz.utc.localize(data.get("modified", datetime.now()))
                 attempt.override = "overridden" in data
                 attempt.save()
+                result.save()
 
     @classmethod
     def create_or_update_from_json(cls, module):
@@ -1146,16 +1302,18 @@ class GradebookColumn(models.Model):
         json_data = module.columns_json
         if (json_data := json.get_blob_by_name(module.columns_json, False)) is None:
             raise IOError(f"No JSON file for {module}")
+        category_map = {
+            tc.category_id: tc for tc in TestCategory.objects.filter(module=module).select_related("module")
+        }
         for column_data in json_data:
-            column, _ = cls.objects.get_or_create(
-                gradebook_id=column_data["id"], name=column_data["name"], module=module
+            column, _ = cls.objects.update_or_create(
+                gradebook_id=column_data["id"],
+                module=module,
+                defaults={"name": column_data["name"]},
             )
-            column.module = module
             try:
-                column.category = TestCategory.objects.get(
-                    category_id=column_data["gradebookCategoryId"], module=module
-                )
-            except (TestCategory.DoesNotExist, KeyError):
+                column.category = category_map[column_data["gradebookCategoryId"]]
+            except KeyError:
                 pass
             if column.test is None or column.test.module != column.module:
                 column.test = Test.create_or_update_from_json(
@@ -1262,46 +1420,43 @@ class Test_Score(models.Model):
 
     @property
     def vitals_text(self):
-        """Get a Label for whether we pass VITALS or not."""
+        """Describe how this test affects the student's VITALs."""
         vitals_count = self.test.vitals_mappings.count()
         if vitals_count == 0:
             return "Possible VITALs to be confirmed:"
+
         sufficient = self.test.VITALS.model.objects.filter(
-            tests_mappings__in=self.test.vitals_mappings.filter(sufficient=True, condition="pass")
-        )
+            tests_mappings__in=self.test.vitals_mappings.filter(sufficient=True)
+        ).distinct()
         necessary = self.test.VITALS.model.objects.filter(
-            tests_mappings__in=self.test.vitals_mappings.filter(necessary=True, condition="attempt")
-        )
-        ret = ""
-        match self.manual_standing:
-            case "Ok":
-                if sufficient.count() > 0:
-                    ret += f"You passed:\n{vital_qs_to_html(sufficient, self.user)}"
-                if necessary.count() > 0:
-                    ret += f"Contributed to passing:\n{vital_qs_to_html(necessary, self.user)}"
-            case "Overdue" | "Missing":
-                if sufficient.count() > 0:
-                    ret += f"You would still pass:\n{vital_qs_to_html(sufficient, self.user)}"
-                if necessary.count() > 0:
-                    ret += f"Would contribute to passing:\n{vital_qs_to_html(necessary, self.user)}"
-            case "Finished":
-                if sufficient.count() > 0:
-                    ret += f"You would have passed:\n{vital_qs_to_html(sufficient, self.user)}"
-                if necessary.count() > 0:
-                    ret += f"Would have contributed to passing:\n{vital_qs_to_html(necessary, self.user)}"
-            case "Released" | "Not Started":
-                if sufficient.count() > 0:
-                    ret += f"You will pass:\n{vital_qs_to_html(sufficient, self.user)}"
-                if necessary.count() > 0:
-                    ret += f"Will contribute to passing:\n{vital_qs_to_html(necessary, self.user)}"
-            case "Waiting for Mark":
-                if sufficient.count() > 0:
-                    ret += f"This will let you pass:\n{vital_qs_to_html(sufficient, self.user)}"
-                if necessary.count() > 0:
-                    ret += f"This will contribute to you passing:\n{vital_qs_to_html(necessary, self.user)}"
-            case _:
-                ret = ""
-        return format_html(ret)
+            tests_mappings__in=self.test.vitals_mappings.filter(sufficient=False, necessary=True)
+        ).distinct()
+        contributing = self.test.VITALS.model.objects.filter(
+            tests_mappings__in=self.test.vitals_mappings.filter(sufficient=False, necessary=False)
+        ).distinct()
+
+        labels = {
+            "Ok": ("You passed", "Was required for passing", "Contributed to passing"),
+            "Overdue": ("You would still pass", "Is required in order to pass", "Would contribute to passing"),
+            "Missing": ("You would still pass", "Is required in order to pass", "Would contribute to passing"),
+            "Finished": ("You would have passed", "Was required to pass", "Would have contributed to passing"),
+            "Released": ("You will pass", "Will be required to pass", "Will contribute to passing"),
+            "Not Started": ("You will pass", "Will be required to pass", "Will contribute to passing"),
+            "Waiting for Mark": (
+                "This will let you pass",
+                "Will be required to pass",
+                "This will contribute to you passing",
+            ),
+        }.get(self.manual_standing)
+        if labels is None:
+            return ""
+
+        sections = [
+            format_html("{}:\n{}", label, vital_qs_to_html(vitals, self.user))
+            for label, vitals in zip(labels, (sufficient, necessary, contributing), strict=True)
+            if vitals.exists()
+        ]
+        return format_html_join("", "{}", ((section,) for section in sections))
 
     @property
     def best_score(self):
@@ -1326,6 +1481,7 @@ class Test_Score(models.Model):
 
     def check_passed(self, orig=None):
         """Check whether the user has passed the test."""
+        self.score = _max_score(self.attempts)
         if (
             self.score is None or np.isnan(self.score) or self.attempts.exclude(status="NeedsGrading").count() == 0
         ):  # Nothing to mark yet
@@ -1351,13 +1507,23 @@ class Test_Score(models.Model):
             orig = Test_Score.objects.get(pk=self.pk)
         else:  # New entry, no original to compare
             orig = None
-            super().save(force_insert, force_update, using, update_fields)
+            super().save(
+                force_insert=force_insert,
+                force_update=force_update,
+                using=using,
+                update_fields=update_fields,
+            )
             force_insert = False
         score, passed, send_signal = self.check_passed(orig)  # Have we passed now?
         task_logger.debug(f"Saving Test_Score {self.test.name} {score=} {passed=} {send_signal=}")
 
         self.passed = passed
-        super().save(force_insert, force_update, using, update_fields)  # Save to ensure pk is set
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )  # Save to ensure pk is set
 
         if self.test.category:  # Update the summary score if we have a category
             try:
@@ -1393,6 +1559,14 @@ class Test_Attempt(models.Model):
     def __str__(self):
         """Make simple string representation."""
         return f"{self.attempt_id} - for {self.test_entry}"
+
+    def save(self, force_insert=False, force_update=False, using=DEFAULT_DB_ALIAS, update_fields=None):
+        """Force a save of the parent test_score."""
+        super().save(
+            force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields
+        )  # Save to ensure pk is set
+        if self.test_entry:
+            self.test_entry.save()
 
 
 @patch_model(Account, prep=property)

@@ -1,25 +1,34 @@
 # Python imports
 """Models for tutorial app."""
+
 # Python imports
 import logging
+from datetime import timedelta
 from typing import Dict, List, Optional, Tuple, Union
 
 # Django imports
 from django.conf import settings
-from django.core.exceptions import ObjectDoesNotExist
-from django.db import DEFAULT_DB_ALIAS, models
-from django.db.models import QuerySet
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.db import DEFAULT_DB_ALIAS, models, transaction
+from django.db.models import F, QuerySet
 from django.utils import timezone as tz
 from django.utils.functional import cached_property, classproperty
-from django.utils.html import format_html
+from django.utils.html import format_html, strip_tags
 from django.utils.text import slugify
 
 # external imports
 import numpy as np
-from accounts.models import Account, Cohort, academic_Q, students_Q
+from accounts.models import (
+    Account,
+    Cohort,
+    TermDate,
+    Year,
+    academic_Q,
+    students_Q,
+)
 from constance import config
-from minerva.models import SummaryScore
-from tinymce.models import HTMLField
+from minerva.models import Module, SummaryScore
+from util.fields import ObfuscatedHTMLField
 from util.models import colour, contrast, patch_model
 
 task_logger = logging.getLogger("celery_tasks")
@@ -139,39 +148,64 @@ class Tutorial(models.Model):
     @property
     def missing_records(self) -> Dict[str, List[Account]]:
         """Build a dictionary of missing tutorial records."""
-        if self.recorded_sessions == 1.0:  # No missing records
+        if self.recorded == 100.0:
             return {}
-        records = Attendance.objects.filter(
-            student__in=self.students.filter(is_active=True), session__in=self.past_sessions
-        ).exclude(score=None)
-        students = self.members
+        sessions = list(self.past_sessions)
+        students = list(self.members)
+        expected_records = set(
+            Session.objects.filter(
+                pk__in=[session.pk for session in sessions],
+                module__student_enrollments__student__in=students,
+            ).values_list("pk", "module__student_enrollments__student_id")
+        )
+        records = set(
+            Attendance.objects.filter(
+                student__in=students,
+                session__in=sessions,
+                student__module_enrollments__module=F("session__module"),
+            )
+            .exclude(score=None)
+            .values_list("student_id", "session_id")
+        )
         ret = {}
-        for session in self.past_sessions:
+        for session in sessions:
             for student in students:
-                if records.filter(student=student, session=session).count() == 0:
+                if (session.pk, student.pk) in expected_records and (student.pk, session.pk) not in records:
                     ret[str(session)] = ret.get(str(session), [])
                     ret[str(session)].append(student)
         return ret
+
+    @property
+    def expected_records(self) -> int:
+        """Return the number of past student-session records expected for this group."""
+        return self.past_sessions.filter(module__student_enrollments__student__in=self.members).count()
+
+    @property
+    def recorded_records(self) -> int:
+        """Return the number of expected tutorial records that have been completed."""
+        return (
+            Attendance.objects.filter(
+                student__in=self.members,
+                session__in=self.past_sessions,
+                student__module_enrollments__module=F("session__module"),
+            )
+            .exclude(score=None)
+            .count()
+        )
 
     @property
     def recorded_sessions(self) -> float:
         """Return the the average number of sessions recorded per member of the tutorial group currently active."""
         if self.numStudents == 0:
             return 1.0
-        return (
-            Attendance.objects.filter(student__in=self.students.filter(is_active=True), session__in=self.past_sessions)
-            .exclude(score=None)
-            .count()
-            / self.numStudents
-        )
+        return self.recorded_records / self.numStudents
 
     @property
     def recorded(self) -> float:
         """Return the % of recorded sessions."""
-        if (n := self.past_sessions.count()) > 0:
-            return np.round(100 * self.recorded_sessions / n, 1)
-        else:
+        if (expected_records := self.expected_records) == 0:
             return 100.0
+        return np.round(100 * self.recorded_records / expected_records, 1)
 
     @property
     def recorded_colour(self) -> str:
@@ -197,7 +231,11 @@ class Session(models.Model):
         Cohort, on_delete=models.CASCADE, related_name="sessions"
     )
     module: "models.ForeignKey[minerva.Module]" = models.ForeignKey(
-        "minerva.Module", on_delete=models.SET_NULL, related_name="tutorial_sessions", null=True, blank=True
+        "minerva.Module",
+        on_delete=models.SET_NULL,
+        related_name="tutorial_sessions",
+        null=True,
+        blank=True,
     )
 
     week: "models.IntegerField" = models.IntegerField(default=0)
@@ -211,6 +249,45 @@ class Session(models.Model):
     def __str__(self) -> str:
         """Create a string representation."""
         return f"{self.name}-{settings.SEMESTERS[self.semester][1]} ({self.cohort})"
+
+    @classmethod
+    @transaction.atomic
+    def create_for_cohort(cls, cohort):
+        """Create or update the standard teaching-week sessions for a cohort.
+
+        Args:
+            cohort (Cohort):
+                The academic cohort for which sessions should be created.
+
+        Returns:
+            (tuple):
+                The numbers of sessions created and updated.
+        """
+        schedule = []
+        for semester, first_academic_week in ((1, 1), (2, 14)):
+            for week in range(1, 12):
+                academic_week = first_academic_week + week - 1
+                try:
+                    start = TermDate.reverse(cohort, academic_week, 0).date
+                    end = TermDate.reverse(cohort, academic_week, 4).date
+                except AttributeError as error:
+                    raise ValueError(
+                        f"No term-date mapping is available for {cohort}, semester {semester}."
+                    ) from error
+                schedule.append((semester, week, start, end))
+
+        created_count = 0
+        updated_count = 0
+        for semester, week, start, end in schedule:
+            _, created = cls.objects.update_or_create(
+                cohort=cohort,
+                semester=semester,
+                name=f"Wk {week}",
+                defaults={"week": week, "start": start, "end": end},
+            )
+            created_count += int(created)
+            updated_count += int(not created)
+        return created_count, updated_count
 
     @classmethod
     def past(cls, cohort=None):
@@ -284,7 +361,10 @@ class Attendance(models.Model):
     """Records Student attendance at a teaching session."""
 
     student: "models.ForeignKey[Attendance,Account]" = models.ForeignKey(
-        Account, on_delete=models.CASCADE, limit_choices_to=students_Q, related_name="attendance"
+        Account,
+        on_delete=models.CASCADE,
+        limit_choices_to=students_Q,
+        related_name="attendance",
     )
     session: "models.ForeignKey[Attendance,Session]" = models.ForeignKey(
         Session, on_delete=models.CASCADE, related_name="attended_by"
@@ -330,81 +410,322 @@ class Attendance(models.Model):
             return self.score
 
     def save(
-        self, force_insert=False, force_update=False, using=DEFAULT_DB_ALIAS, update_fields=None
+        self,
+        force_insert=False,
+        force_update=False,
+        using=DEFAULT_DB_ALIAS,
+        update_fields=None,
     ):  # pylint: disable=arguments-differ
         """Save the model and then signal to update the student's attendance reocrd."""
-        super().save(force_insert, force_update, using, update_fields)
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
         for ss in self.student.summary_scores.filter(category__text="Tutorial"):
             ss.calculate()
             ss.save()
 
 
+class Question(models.Model):
+    """A reusable prompt included in one or more meeting templates."""
+
+    class Type(models.TextChoices):
+        """Supported answer types."""
+
+        YES_NO = "yesno", "Yes/No"
+        TEXT = "text", "Text"
+        NUMBER = "number", "Number"
+        SELECT = "select", "Single choice"
+        MULTI_SELECT = "m-select", "Multiple choice"
+
+    type = models.CharField(max_length=8, choices=Type.choices)
+    text = ObfuscatedHTMLField()
+    data = models.JSONField(default=list, blank=True)
+
+    def clean(self):
+        """Validate the choice metadata used by select questions."""
+        super().clean()
+        if self.type not in {self.Type.SELECT, self.Type.MULTI_SELECT}:
+            return
+        if not isinstance(self.data, list):
+            raise ValidationError({"data": "Choices must be a list of [value, label] pairs."})
+        values = []
+        for choice in self.data:
+            if not isinstance(choice, (list, tuple)) or len(choice) != 2:
+                raise ValidationError({"data": "Each choice must be a [value, label] pair."})
+            value, label = choice
+            if not isinstance(value, str) or not isinstance(label, str):
+                raise ValidationError({"data": "Choice values and labels must be strings."})
+            values.append(value)
+        if len(values) != len(set(values)):
+            raise ValidationError({"data": "Choice values must be unique."})
+
+    @property
+    def choices(self):
+        """Return choices in a form suitable for a Django form field."""
+        return (
+            [tuple(choice) for choice in self.data] if self.type in {self.Type.SELECT, self.Type.MULTI_SELECT} else []
+        )
+
+    def __str__(self):
+        """Return a plain-text representation of the prompt."""
+        return strip_tags(str(self.text))
+
+
 class MeetingAttendanceManager(models.Manager):
     """Manager for MeetingAttendanceManager."""
 
-    def get_by_natural_key(self, meeting: "Meeting", student: Account) -> "MeetingAttendance":
-        """Use a tuple of the meeting name and student username as the natural key."""
-        return self.get(meeting__name=meeting, student__username=student)
+    def get_by_natural_key(self, meeting, module, exam_code, student) -> "MeetingAttendance":
+        """Find a record by its meeting, module and student identifiers."""
+        return self.get(
+            meeting__name=meeting,
+            meeting__module__code=module,
+            meeting__module__exam_code=exam_code,
+            student__username=student,
+        )
 
 
 class MeetingAttendance(models.Model):
-    """Records that a student has attended a meeting."""
+    """Records a student's attendance state and responses for a meeting."""
+
+    class Status(models.TextChoices):
+        """Possible attendance outcomes."""
+
+        IN_PERSON = "in-person", "Attended in person"
+        ONLINE = "online", "Attended online"
+        NO_SHOW = "no-show", "Arranged but no show"
+        NO_CONTACT = "no-contact", "No contact"
 
     objects = MeetingAttendanceManager()
 
     meeting: "models.ForeignKey[MeetingAttendance,Meeting]" = models.ForeignKey(
         "Meeting", on_delete=models.CASCADE, related_name="attendance_records"
     )
-    student: "models.ForeignKey[MeetingAttendance,Account]" = models.ForeignKey(
-        Account, on_delete=models.CASCADE, related_name="meeting_records", limit_choices_to=students_Q
+    student = models.ForeignKey(
+        Account,
+        on_delete=models.PROTECT,
+        related_name="meeting_records",
+        limit_choices_to=students_Q,
     )
-    tutor: "models.ForeignKey[MeetingAttendance,Account]" = models.ForeignKey(
-        Account, on_delete=models.CASCADE, related_name="tutorial_meetings", limit_choices_to=academic_Q
+    staff = models.ForeignKey(
+        Account,
+        on_delete=models.PROTECT,
+        related_name="recorded_meetings",
+        limit_choices_to=academic_Q,
     )
-    submitted: "models.DateTimeField" = models.DateTimeField(auto_now=True)
+    status = models.CharField(max_length=10, choices=Status.choices)
+    flag = models.BooleanField(default=False, help_text="Mark this record for extra attention.")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        unique_together: Tuple = ("meeting", "student")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("meeting", "student"),
+                name="unique_meeting_student",
+            )
+        ]
+
+    def clean(self):
+        """Require new records to belong to one of the student's modules."""
+        super().clean()
+        if (
+            self._state.adding
+            and self.meeting_id
+            and self.student_id
+            and not self.student.module_enrollments.filter(module_id=self.meeting.module_id).exists()
+        ):
+            raise ValidationError({"student": "The student is not enrolled on the meeting's module."})
 
     def natural_key(self) -> Tuple:
-        """Set the natural key as the meeting name and student username."""
-        return (self.meeting.name, self.student.username)
+        """Use meeting name, module code and username as the natural key."""
+        return (
+            self.meeting.name,
+            self.meeting.module.code,
+            self.meeting.module.exam_code,
+            self.student.username,
+        )
 
     def __str__(self) -> str:
         """Create a string representation."""
-        return f"{self.meeting.name} - {self.student.display_name} ({self.tutor.initials})"
+        return (
+            f"{self.meeting.name} - {self.student.display_name}: "
+            f"{self.get_status_display()} ({self.staff.initials})"
+        )
 
 
 class Meeting(models.Model):
-    """Object for recording a meeting with a student."""
+    """A module-specific meeting template containing ordered prompts."""
 
     name: "models.CharField" = models.CharField(max_length=40, unique=False)
-    students: "models.ManyToManyField[Meeting,Account]" = models.ManyToManyField(
-        Account, related_name="meetings", through=MeetingAttendance, through_fields=("meeting", "student")
+    module = models.ForeignKey(
+        Module,
+        on_delete=models.PROTECT,
+        related_name="meetings",
+        verbose_name="Module code",
     )
-    cohort: "models.ForeignKey[Meeting,Cohort]" = models.ForeignKey(
-        Cohort,
-        on_delete=models.SET_NULL,
+    notes: ObfuscatedHTMLField = ObfuscatedHTMLField(blank=True, default="")
+    due_semester = models.PositiveSmallIntegerField(choices=settings.SEMESTERS)
+    due_week = models.SmallIntegerField()
+    questions = models.ManyToManyField(
+        Question,
+        through="MeetingQuestion",
+        through_fields=("meeting", "question"),
         related_name="meetings",
         blank=True,
-        null=True,
-        verbose_name="Student cohort",
     )
-    notes: HTMLField = HTMLField(blank=True, default="")
-    due_date: "models.DateField" = models.DateField(blank=True, null=True)
 
     class Meta:
-        ordering: Tuple = ("due_date",)
-        unique_together: Tuple = ("name", "cohort")
+        ordering: Tuple = ("due_semester", "due_week", "name")
+        constraints = [models.UniqueConstraint(fields=("name", "module"), name="unique_meeting_name_module")]
 
     def __str__(self) -> str:
         """Create a string representation."""
-        return f"{self.name} - {self.cohort}"
+        return f"{self.name} - {self.module.code}"
+
+    def is_for(self, student):
+        """Return whether the student is enrolled on this meeting's module."""
+        return student.module_enrollments.filter(module_id=self.module_id).exists()
+
+    @property
+    def scheduled_cohort(self):
+        """Return the academic year in which this module-level meeting occurs."""
+        if self.module.level is None:
+            return None
+        try:
+            cohort_name = self._shifted_cohort_name(self.module.year, self.module.level - 1)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        derived_cohort = Cohort.objects.filter(pk=cohort_name).first()
+        current_cohort = Cohort.objects.filter(pk=self._current_cohort_name()).first()
+        return current_cohort or derived_cohort
+
+    @staticmethod
+    def _current_cohort_name():
+        """Return the database identifier for the current academic year."""
+        today = tz.localdate()
+        start_year = today.year if today.month > 7 else today.year - 1
+        return f"{start_year}{(start_year + 1) % 100:02d}"
+
+    @staticmethod
+    def _shifted_cohort_name(cohort, years):
+        """Shift an academic cohort by whole years without treating its identifier as an integer."""
+        name = cohort.name.replace("/", "")
+        if len(name) != 6 or not name.isdigit():
+            raise ValueError(f"Cannot shift invalid cohort name {cohort.name!r}.")
+        start_year = int(name[:4]) + years
+        return f"{start_year}{(start_year + 1) % 100:02d}"
+
+    def first_day(self, cohort=None):
+        """Return the first day of this meeting's due week."""
+        if cohort is not None:
+            return self._first_day_for_cohort(cohort)
+
+        first_day = self._first_day_for_cohort(self.scheduled_cohort)
+        return first_day
+
+    def _first_day_for_cohort(self, cohort):
+        """Return the due-week start from a specific cohort's term dates."""
+        try:
+            return TermDate.reverse_semester(cohort, self.due_semester, self.due_week).date
+        except (AttributeError, ObjectDoesNotExist, TypeError, ValueError):
+            return None
+
+    def is_available_for(self, student, on_date=None):
+        """Return whether this meeting's due week has started for the student."""
+        first_day = self.first_day()
+        return first_day is not None and (on_date or tz.localdate()) >= first_day
 
     @property
     def slug(self) -> str:
         """Create a slug for meething."""
         return slugify(self.name)
+
+    @property
+    def ordered_questions(self):
+        """Return this template's prompts in their configured order."""
+        return Question.objects.filter(meeting_links__meeting=self).order_by("meeting_links__position")
+
+
+class MeetingQuestion(models.Model):
+    """Place a reusable question at a stable position in a meeting template."""
+
+    meeting = models.ForeignKey(Meeting, on_delete=models.CASCADE, related_name="question_links")
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="meeting_links")
+    position = models.PositiveIntegerField()
+
+    class Meta:
+        ordering = ("meeting", "position")
+        constraints = [
+            models.UniqueConstraint(fields=("meeting", "question"), name="unique_question_per_meeting"),
+            models.UniqueConstraint(
+                fields=("meeting", "position"),
+                name="unique_question_position_per_meeting",
+            ),
+        ]
+
+    def __str__(self):
+        """Identify the meeting, position and prompt."""
+        return f"{self.meeting} #{self.position}: {self.question}"
+
+
+class Answer(models.Model):
+    """A typed response to one question in a submitted meeting record."""
+
+    question = models.ForeignKey(Question, on_delete=models.PROTECT, related_name="answers")
+    attendance = models.ForeignKey(MeetingAttendance, on_delete=models.CASCADE, related_name="answers")
+    data = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("question", "attendance"), name="unique_answer_per_question")]
+
+    def clean(self):
+        """Validate the stored JSON value against the question type and choices."""
+        super().clean()
+        if not self.question_id:
+            return
+        if self.attendance_id and not self.attendance.meeting.questions.filter(pk=self.question_id).exists():
+            raise ValidationError({"question": "This question does not belong to the meeting template."})
+        question_type = self.question.type
+        if not isinstance(self.data, dict) or set(self.data) != {question_type}:
+            raise ValidationError({"data": f"Answer data must contain only the '{question_type}' key."})
+        value = self.data[question_type]
+        if question_type == Question.Type.YES_NO and not isinstance(value, bool):
+            raise ValidationError({"data": "A yes/no answer must be true or false."})
+        if question_type == Question.Type.TEXT and not isinstance(value, str):
+            raise ValidationError({"data": "A text answer must be a string."})
+        if question_type == Question.Type.NUMBER and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            raise ValidationError({"data": "A number answer must be numeric."})
+        allowed = {choice[0] for choice in self.question.choices}
+        if question_type == Question.Type.SELECT and (not isinstance(value, str) or value not in allowed):
+            raise ValidationError({"data": "The selected value is not configured for this question."})
+        if question_type == Question.Type.MULTI_SELECT:
+            if (
+                not isinstance(value, list)
+                or any(not isinstance(item, str) for item in value)
+                or len(value) != len(set(value))
+                or not set(value).issubset(allowed)
+            ):
+                raise ValidationError({"data": "All selected values must be unique configured choices."})
+
+    @property
+    def display_value(self):
+        """Return a human-readable answer without marking stored HTML as safe."""
+        value = self.data.get(self.question.type)
+        labels = dict(self.question.choices)
+        if self.question.type == Question.Type.YES_NO:
+            return "Yes" if value else "No"
+        if self.question.type == Question.Type.SELECT:
+            return labels.get(value, value)
+        if self.question.type == Question.Type.MULTI_SELECT:
+            return list_join([labels.get(item, item) for item in value or []])
+        return value
+
+    def __str__(self):
+        """Identify the response by student and prompt."""
+        return f"{self.attendance.student.display_name}: {self.question}"
 
 
 @patch_model(SummaryScore)
@@ -414,7 +735,8 @@ def calculate_tutorial(self):
     colours = {}
     scores = self.student.engagement_scores()
     for (score, label, _), col in zip(
-        settings.TUTORIAL_MARKS, ["silver", "tomato", "springgreen", "mediumseagreen", "forestgreen"]
+        settings.TUTORIAL_MARKS,
+        ["silver", "tomato", "springgreen", "mediumseagreen", "forestgreen"],
     ):
         if count := scores[np.isclose(scores, score)].size:
             data[label] = count
@@ -505,30 +827,50 @@ def engagement_colour(self) -> str:
 
 
 @patch_model(Account)
-def engagement_session(self, cohort=None, semester=None) -> dict:
+def engagement_session(self, cohort=None, semester=None, sessions=None) -> dict:
     """Monkeypatch a method for getting the session engagement score."""
     if cohort is None:
         cohort: Cohort = self.cohort
     if semester is None:
         semester = 1 if tz.now().month >= 8 else 2
-    sessions: QuerySet[Session] = Session.objects.filter(cohort=cohort, semester=semester)
-    base: format_html[int, str] = {x.pk: format_html("&nbsp;-&nbsp;") for x in sessions}
-    for attendance in self.tutorial_sessions.filter(session__cohort=cohort, session__semester=semester):
+    if sessions is None:
+        sessions = Session.objects.filter(cohort=cohort, semester=semester)
+    sessions = list(sessions)
+    enrolled_module_ids = set(self.module_enrollments.values_list("module_id", flat=True))
+    eligible_sessions = [session for session in sessions if session.module_id in enrolled_module_ids]
+    base = {session.pk: format_html("&nbsp;{}&nbsp;", "-") for session in eligible_sessions}
+    for attendance in self.attendance.filter(type=SessionType.TUTORIAL, session__in=eligible_sessions):
         session = attendance.session
         if attendance.score is None:
-            base[session.pk] = format_html(" - ")
+            base[session.pk] = format_html("{}", " - ")
         else:
             score_imgs = [
                 {"src": "/static/admin/img/icon-yes.svg", "alt": "Authorised Absence"},
                 {"src": "/static/admin/img/icon-no.svg", "alt": "Unauthorised Absence"},
-                {"src": "/static/img/bronze_star.svg", "alt": "Limited Engagement", "width": 20},
-                {"src": "/static/img/silver_star.svg", "alt": "Good Engagement", "width": 20},
-                {"src": "/static/img/gold_star.svg", "alt": "Outstanding Engagement", "width": 20},
+                {
+                    "src": "/static/img/bronze_star.svg",
+                    "alt": "Limited Engagement",
+                    "width": 20,
+                },
+                {
+                    "src": "/static/img/silver_star.svg",
+                    "alt": "Good Engagement",
+                    "width": 20,
+                },
+                {
+                    "src": "/static/img/gold_star.svg",
+                    "alt": "Outstanding Engagement",
+                    "width": 20,
+                },
             ]
             score = int(attendance.score) + 1
-            attrs = " ".join([f'{k}="{val}"' for k, val in score_imgs[score].items()])
-            img_str = f"<img {attrs} />"
-            base[session.pk] = format_html(img_str)
+            image = score_imgs[score]
+            if width := image.get("width"):
+                base[session.pk] = format_html(
+                    '<img src="{}" alt="{}" width="{}" />', image["src"], image["alt"], width
+                )
+            else:
+                base[session.pk] = format_html('<img src="{}" alt="{}" />', image["src"], image["alt"])
     return base
 
 

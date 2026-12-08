@@ -122,6 +122,7 @@ DEFAULT_APPS = (
         "tinymce",  # django-tinymce package
         "django_celery_results",
         "django_celery_beat",
+        "htmx_views",
     ]
     + CUSTOM_APPS
     + [
@@ -177,15 +178,24 @@ USE_I18N = False
 
 # ##### SECURITY CONFIGURATION ############################
 
-# We store the secret key here
-# The required SECRET_KEY is fetched at the end of this file
-SECRET_FILE = (PROJECT_ROOT_PATH / "run" / "SECRET.key").absolute()
-
 # these persons receive error notification
 ADMINS = (("Gavin  Burnell", "G.Burnell@leeds.ac.uk"),)
 MANAGERS = ADMINS
 
 # ###### User model and Authentication #####################
+
+DNS_NAME = f"{SITE_NAME.replace("_","-")}.leeds.ac.uk"
+try:
+    IP_ADDR = socket.gethostbyname(DNS_NAME)
+except socket.gaierror:
+    IP_ADDR = "127.0.0.1"
+
+VMRANGE = [f"10.7.17.{x}" for x in range(240, 248)]
+LOCALHOSTS = ["localhost", "127.0.0.1", "localhost:8443", "testserver"]
+
+ALLOWED_HOSTS = [DNS_NAME, IP_ADDR] + VMRANGE + LOCALHOSTS
+CSRF_TRUSTED_ORIGINS = [f"https://{x}" for x in ALLOWED_HOSTS]
+
 
 ##########################################################################
 AUTH_USER_MODEL = "accounts.Account"
@@ -250,18 +260,6 @@ STATIC_URL = "/static/"
 # the URL for media files
 MEDIA_URL = "/media/"
 
-# ##### Settings for CSRF protection
-try:
-    DNS_NAME = f"{SITE_NAME}.leeds.ac.uk"
-    IP_ADDR = socket.gethostbyname(DNS_NAME)
-except socket.gaierror:
-    DNS_NAME = "localhost"
-    IP_ADDR = "127.0.0.1"
-
-TEST_SERVERS = ["localhost:8443", "127.0.0.1:8443", "test-server"]
-ALLOWED_HOSTS = [DNS_NAME, IP_ADDR, "localhost", "127.0.0.1"] + TEST_SERVERS
-CSRF_TRUSTED_ORIGINS = [f"https://{x}" for x in ALLOWED_HOSTS]
-
 # #### Session Settings
 
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
@@ -296,6 +294,9 @@ USE_I18N = True
 USE_TZ = True
 
 
+# Retain the EPS signing key and deployment configuration.
+SECRET_FILE = (PROJECT_ROOT_PATH / "run" / "SECRET.key").absolute()
+
 # Finally grab the SECRET KEY
 try:
     SECRET_KEY = SECRET_FILE.read_text().strip()
@@ -309,6 +310,10 @@ except IOError:
         SECRET_FILE.write_text(SECRET_KEY)
     except IOError:
         raise Exception("Could not open %s for writing!" % SECRET_FILE)
+
+# API keys use a persistent, site-specific encryption key.
+API_KEY_ENCRYPTION_FILE = PROJECT_ROOT_PATH / "run" / "API_ENCRYPTION.key"
+API_KEY_ENCRYPTION_KEY = API_KEY_ENCRYPTION_FILE.read_text().strip() if API_KEY_ENCRYPTION_FILE.exists() else None
 
 # LOGGING config
 
@@ -352,7 +357,7 @@ LOGGING = {
     "loggers": {
         "auth": {"handlers": ["file"], "level": "INFO", "propagate": True},
         "django_auth_adfs": {"handlers": ["file_debug"], "level": "DEBUG", "propagate": True},
-        "celery_tasks": {"handlers": ["file_debug"], "level": "DEBUG", "propagate": True},
+        "celery_tasks": {"handlers": ["file_debug", "mail_admins"], "level": "DEBUG", "propagate": True},
         "django.request": {"handlers": ["mail_admins"], "level": "ERROR", "propagate": True},
         "django.security": {"handlers": ["mail_admins"], "level": "ERROR", "propagate": True},
         "phys_utils.middleware": {
@@ -426,14 +431,14 @@ BATON = {
             "type": "free",
             "label": "Frontend",
             "url": "https://eps-success.leeds.ac.uk",
-            "icon": "fa-solid fa-house-chimney-window",
+            "icon": "home",
         },
         {"type": "title", "label": "main", "apps": ("auth",)},
         {
             "type": "app",
             "name": "accounts",
             "label": "Users and Accounts",
-            "icon": "fa fa-users",
+            "icon": "groups",
             "default_open": False,
             "models": (
                 {"name": "account", "label": "Users"},
@@ -446,7 +451,7 @@ BATON = {
             "type": "app",
             "name": "minerva",
             "label": "Minerva Interaction",
-            "icon": "fa fa-graduation-cap",
+            "icon": "school",
             "default_open": False,
             "models": (
                 {"name": "module", "label": "Modules"},
@@ -461,7 +466,7 @@ BATON = {
             "type": "app",
             "name": "vitals",
             "label": "VITALs",
-            "icon": "fa fa-heartbeat",
+            "icon": "cardiology",
             "default_open": False,
             "models": (
                 {"name": "vital", "label": "VITALs"},
@@ -472,7 +477,7 @@ BATON = {
         {
             "type": "free",
             "label": "Background Tasks",
-            "icon": "fa fa-solid fa-list-check",
+            "icon": "checklist",
             "default_open": False,
             "children": (
                 {"type": "model", "label": "Periodic Tasks", "name": "periodictask", "app": "django_celery_beat"},
@@ -483,7 +488,7 @@ BATON = {
         {
             "type": "free",
             "label": "Configuration",
-            "icon": "fa fa-solid fa-screwdriver-wrench",
+            "icon": "construction",
             "default_open": False,
             "children": (
                 {"type": "model", "label": "Sites", "name": "site", "app": "sites"},
@@ -560,11 +565,14 @@ CELERY_TASK_QUEUES = [
 CELERY_TASK_SOFT_TIME_LIMIT = 2400  # soft limit
 CELERY_TASK_TIME_LIMIT = 3600  # hard limit
 CELERY_TASK_TRACK_STARTED = True
+
+
 # ### SITETREE Customisation ##############################
 
 SITETREE_CLS = "util.tree.CustomSiteTree"
 SITETREE_MODEL_TREE = "util.GroupedTree"
 SITETREE_MODEL_TREE_ITEM = "util.GroupedTreeItem"
+SITETREE_CACHE_TIMEOUT = 0
 
 # ##### Import config from apps ############################
 

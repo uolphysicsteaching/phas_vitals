@@ -1,0 +1,33 @@
+{% load django_tables2 %}
+{% load i18n l10n %}
+{% for row in attendance_results.paginated_rows %}
+    <tr {{ row.attrs.as_html }}>
+        {% for column, cell in row.items %}
+            <td {{ column.attrs.td.as_html }}>
+                {% if column.localize == None %}
+                    {{ cell }}
+                {% elif column.localize %}
+                    {{ cell|localize }}
+                {% else %}
+                    {{ cell|unlocalize }}
+                {% endif %}
+            </td>
+        {% endfor %}
+    </tr>
+{% empty %}
+    {% if attendance_results.empty_text %}
+        <tr><td colspan="{{ attendance_results.columns|length }}">{{ attendance_results.empty_text }}</td></tr>
+    {% endif %}
+{% endfor %}
+{% if attendance_results.page and attendance_results.paginator.num_pages > 1 %}
+    {% if attendance_results.page.number < attendance_results.paginator.num_pages %}
+        <tr id="next_batch" hx-post="{{ request.path }}?page={{ attendance_results.page.number|add:1 }}"
+            hx-trigger="revealed" hx-include="form" hx-swap="outerHTML" hx-target="#next_batch">
+            <td class="text-center" colspan="{{ attendance_results.columns|length }}">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+            </td>
+        </tr>
+    {% endif %}
+{% endif %}

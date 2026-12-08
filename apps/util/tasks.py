@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Celery taks for the util app."""
+
 # Python imports
 import logging
 from datetime import timedelta
