@@ -36,4 +36,5 @@ Contents
     settings
     apache2_vhost
     vital_pass_logic
+    vital_status_api
     versions

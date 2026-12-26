@@ -231,10 +231,9 @@ class HMACAuthentication(BaseAuthentication):
         if not username:
             raise AuthenticationFailed("HMAC payload does not identify a student")
 
+        candidate_keys = APIKey.objects.filter(is_active=True, purpose=APIKey.Purpose.FEEDBACK)
         if key_identifier:
-            candidate_keys = APIKey.objects.filter(is_active=True, identifier=key_identifier)
-        else:
-            candidate_keys = APIKey.objects.filter(is_active=True)
+            candidate_keys = candidate_keys.filter(identifier=key_identifier)
 
         for key_obj in candidate_keys:
             try:

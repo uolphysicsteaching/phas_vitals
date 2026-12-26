@@ -16,6 +16,8 @@ from django.urls import include, path
 from ajax_select import urls as ajax_select_urls
 
 # app imports
+from vitals.query_api import vital_status
+
 from .api import router
 from .views import E403View, E404View, E500View, HomeView, HtmxLogoutView
 
@@ -34,6 +36,7 @@ urlpatterns = [
     path("ajax_select/", include(ajax_select_urls)),
     path("chaining/", include("smart_selects.urls")),
     path("riaradh/", admin.site.urls),
+    path("api/v1/vital-status/", vital_status, name="vital-status"),
     path("api/", include(router.urls)),
     path("api-auth/", include("rest_framework.urls")),
     path("baton/", include("baton.urls")),

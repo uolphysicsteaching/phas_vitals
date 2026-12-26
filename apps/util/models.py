@@ -103,12 +103,23 @@ def contrast(colour: str) -> str:
 class APIKey(models.Model):
     """Class to store API Keys for DRF access."""
 
+    class Purpose(models.TextChoices):
+        FEEDBACK = "feedback", "Gradescope feedback"
+        VITAL_QUERY = "vital_query", "VITAL status query"
+
+    purpose = models.CharField(max_length=12, choices=Purpose.choices, default=Purpose.FEEDBACK)
     identifier = models.CharField(max_length=32, unique=True, blank=True, null=True, db_index=True)
     key = EncryptedTextField(max_length=512)
     key_digest = models.CharField(max_length=64, unique=True, blank=True, null=True, db_index=True)
     is_active = models.BooleanField(default=True)
     created = models.DateTimeField(auto_now_add=True)
     comment = models.TextField(blank=True, null=True)
+    vital_query_modules = models.ManyToManyField(
+        "minerva.Module",
+        blank=True,
+        related_name="+",
+        help_text="Modules this VITAL query credential can read. An empty list grants no access.",
+    )
 
     class Meta:
         ordering = ["created"]
@@ -153,10 +164,10 @@ class APIKey(models.Model):
         super().save(*args, **kwargs)
 
     @classmethod
-    def new(cls):
+    def new(cls, *, purpose=Purpose.FEEDBACK):
         """Create and save a new API key."""
         plaintext = secrets.token_hex(64)
-        key = cls(key=plaintext, is_active=True, comment="Auto-generated")
+        key = cls(key=plaintext, purpose=purpose, is_active=True, comment="Auto-generated")
         key.save()
         key._plaintext_key = plaintext
         return key
@@ -164,6 +175,19 @@ class APIKey(models.Model):
     def __str__(self):
         """Return a stable admin-facing label for the API key."""
         return self.identifier or f"API key {self.pk}"
+
+
+class VITALQueryNonce(models.Model):
+    """A claimed request nonce, shared by all VITAL status API workers."""
+
+    key = models.ForeignKey(APIKey, on_delete=models.CASCADE, related_name="+")
+    nonce = models.CharField(max_length=32)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("key", "nonce"), name="util_unique_vital_query_nonce"),
+        ]
 
 
 class GroupedTree(TreeBase):

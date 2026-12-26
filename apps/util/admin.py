@@ -27,7 +27,7 @@ from sitetree.admin import (
 
 # app imports
 from .models import APIKey
-from .resources import APIKeyResource
+from .resources import APIKeyResource, APIKeyTransferResource
 
 
 def describe(description, type=int):
@@ -199,10 +199,11 @@ class CustomTreeAdmin(TreeAdmin):
 class APIKeyAdmin(ImportExportModelAdmin):
     """Admin class to manage the API Keys."""
 
-    list_display = ["identifier", "short_key", "is_active", "created", "comment"]
-    list_filter = ["is_active", "created"]
+    list_display = ["identifier", "purpose", "short_key", "is_active", "created", "comment"]
+    list_filter = ["purpose", "is_active", "created"]
     suit_list_filter_horizontal = list_filter
     search_fields = ["identifier", "comment"]
+    filter_horizontal = ("vital_query_modules",)
     actions = ["create_new"]
 
     @describe("Shortented version of the key value")
@@ -210,13 +211,28 @@ class APIKeyAdmin(ImportExportModelAdmin):
         """Shorten the key hex value."""
         return f"{obj.key[:6]}...{obj.key[-6:]}"
 
-    def get_export_resource_class(self):
-        """Retuirn the class Import-export resource."""
-        return APIKeyResource
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        return (*fields, "purpose") if obj else fields
 
-    def get_import_resource_class(self):
-        """Retuirn the class Import-export resource."""
-        return APIKeyResource
+    def has_import_permission(self, request):
+        return self.has_change_permission(request) and super().has_import_permission(request)
+
+    def has_export_permission(self, request):
+        return self.has_view_or_change_permission(request) and super().has_export_permission(request)
+
+    def get_import_data_kwargs(self, **kwargs):
+        return {**super().get_import_data_kwargs(**kwargs), "rollback_on_validation_errors": True}
+
+    def get_import_resource_classes(self, request):
+        if self.has_add_permission(request):
+            return (APIKeyResource, APIKeyTransferResource)
+        return (APIKeyResource,)
+
+    def get_export_resource_classes(self, request):
+        if self.has_change_permission(request):
+            return (APIKeyResource, APIKeyTransferResource)
+        return (APIKeyResource,)
 
     @admin.action(description="Create new key")
     def create_new(self, request, queryset):
