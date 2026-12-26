@@ -16,6 +16,15 @@ identifier. ``PHAS_VITALS_URL`` can override the default HTTPS VITALs origin. Us
 the institutional number and module resolved from the authenticated user or
 trusted grading context.
 
+For an Azure private route, set ``PHAS_VITALS_CONNECT_HOST`` to the private
+IPv4 address or DNS name and ``PHAS_VITALS_CONNECT_PORT`` to the internal HTTPS
+port (443 by default). Keep ``PHAS_VITALS_URL`` set to the certificate's public
+HTTPS origin, normally ``https://phas-vitals.leeds.ac.uk``. The private address
+and port select the TCP destination. The public origin supplies the HTTP Host,
+TLS SNI and certificate hostname. The private connection goes directly to
+that address and uses the usual CA bundle, or the one set in
+``REQUESTS_CA_BUNDLE``.
+
 .. code-block:: python
 
    from phys_utils.vital_status_client import query_vital_status
