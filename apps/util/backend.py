@@ -3,6 +3,7 @@
 # Python imports
 import hashlib
 import hmac
+import json
 import logging
 import os
 from json import JSONDecodeError
@@ -13,7 +14,6 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 
 # external imports
-import jsondatetime as json
 import requests
 from django_auth_adfs import signals
 from django_auth_adfs.backend import AdfsAuthCodeBackend

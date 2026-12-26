@@ -5,7 +5,7 @@ channels:
   - defaults
 dependencies:
   # Python version
-  - python>=3.13
+  - python=3.13
 
   # Testing framework
   - pytest>=7.0.0
@@ -13,8 +13,8 @@ dependencies:
   - coverage
 
   # Django and pytest-django
-  - django>=5.2,<6.0
-  - pytest-django>=4.5.0
+  - django>=5.2,<5.3
+  - pytest-django>=4.11
   - pip
 
   # Core scientific packages
@@ -31,21 +31,26 @@ dependencies:
   - openpyxl>=3.0.0
   - requests>=2.31.0
   - python-magic
+  - chardet
+  - cryptography
+  - tablib
 
   # Celery for async tasks
-  - celery>=5.2.0
+  - celery>=5.4,<6
   - djangorestframework
   - django-filter
-  - django-tables2
+  - django-tables2>=3.0.1
   - whitenoise>=6.0.0
   - azure-storage-blob>=12.0.0
   - django-formtools
-  - django-import-export>=3.0.0
+  - django-import-export>=4.3
   - django-smart-selects
   - django-admin-sortable2
   - django-htmx
+  - django-htmx-views>=0.2
   - django-bootstrap5
   - django-extensions
+  - django-extra-views
   - django-colorful
   - django-cors-headers
   - django-mathfilters
@@ -53,10 +58,9 @@ dependencies:
   - django-celery-results
   - django-celery-beat
   - django-constance>=2.9.0
-  - django-sitetree>=1.15.0
+  - django-sitetree>=1.20
   - django-auth-adfs
   - celery-batches>=0.8.0
-  - json-datetime
   - django-tinymce>=3.5.0
   - nh3>=0.2.14
   - django-autocomplete-light>=3.9.0

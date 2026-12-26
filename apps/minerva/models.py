@@ -90,7 +90,7 @@ def vital_qs_to_html(queryset, user):
     """Produce an html list from a queryset."""
     if queryset.count() == 0:
         return ""
-    ret = "<ul>\n"
+    items = []
     for vital in queryset.all():
         if vital in user.passed_vitals:
             klass = "vital_passed"
@@ -98,10 +98,16 @@ def vital_qs_to_html(queryset, user):
             klass = "vital_failed"
         else:
             klass = "vital_unknown"
-        ret += f"""<li class="{klass}"><a class="vital_link" href="{vital.url}">
-            {vital.name} ({vital.module.code})</a></li>\n"""
-    ret += "</ul>\n"
-    return format_html(ret)
+        items.append(
+            format_html(
+                '<li class="{}"><a class="vital_link" href="{}">\n            {} ({})</a></li>\n',
+                klass,
+                vital.url,
+                vital.name,
+                vital.module.code,
+            )
+        )
+    return format_html("<ul>\n{}</ul>\n", format_html_join("", "{}", ((item,) for item in items)))
 
 
 def match_column_to_test(column, module):

@@ -42,28 +42,13 @@ AUTHENTICATION_BACKENDS = [
 ]
 LOGIN_URL = "/login/"
 
-# ##### SITETREE CONFIGURATION ############################
-# Disable the custom SiteTree class to avoid the circular-import that arises
-# when util.tree is loaded while sitetree.sitetreeapp is still being imported.
-SITETREE_CLS = None
-
 # ##### APPLICATION CONFIGURATION #########################
-# Use minimal apps for testing to avoid complex dependency issues
-# Note: django.contrib.admin and baton are excluded
-INSTALLED_APPS = [
-    "django.contrib.auth",
-    "django.contrib.contenttypes",
-    "django.contrib.flatpages",
-    "django.contrib.sessions",
-    "django.contrib.messages",
-    "django.contrib.staticfiles",
-    "django.contrib.sites",
-    # Third-party apps needed by models
-    "sitetree",
-    "dal",
-    "dal_select2",
-    "ajax_select",
-] + CUSTOM_APPS
+INSTALLED_APPS = DEFAULT_APPS
+
+# Tests render static URLs without requiring a collectstatic build.
+STORAGES = STORAGES | {
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
 
 # ##### MIGRATIONS CONFIGURATION ##########################
 # Build the test schema directly from the current models rather than replaying

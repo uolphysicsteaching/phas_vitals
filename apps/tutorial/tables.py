@@ -4,6 +4,7 @@
 
 # Django imports
 from django.utils.html import format_html
+from django.utils.safestring import mark_safe
 
 # external imports
 from django_tables2.columns import Column
@@ -42,15 +43,15 @@ class MarkColumn(Column):
     def render(self, value):
         """Produce html for the cell value."""
         if isinstance(value, bool) and value:
-            ret = format_html("<img src='/static/admin/img/icon-yes.svg' alt='Yes'/>")
+            ret = mark_safe("<img src='/static/admin/img/icon-yes.svg' alt='Yes'/>")
         elif isinstance(value, bool) and not value:
-            ret = format_html("<img src='/static/admin/img/icon-no.svg' alt='No'/>")
+            ret = mark_safe("<img src='/static/admin/img/icon-no.svg' alt='No'/>")
         elif isinstance(value, (float, int)):
             ret = "{}%".format(value)
         elif isinstance(value, str):
-            ret = format_html(value)
+            ret = format_html("{}", value)
         elif value is None:
-            ret = format_html("&nbsp;")
+            ret = mark_safe("&nbsp;")
         else:
             ret = str(type(value))
         return ret

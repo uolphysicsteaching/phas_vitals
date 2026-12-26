@@ -323,6 +323,7 @@ class TestVITAL:
 
 @pytest.mark.django_db
 @pytest.mark.unit
+@pytest.mark.usefixtures("sample_status_code")
 class TestVITALAdminActions:
     """Test the underlying model operations used by the VITALAdmin action methods."""
 
@@ -389,13 +390,10 @@ class TestVITALAdminActions:
 
         Examples:
             >>> mapping = VITAL_Test_Map.objects.create(test=test, vital=vital, sufficient=True, condition="pass")
-            >>> Test_Score.objects.create(test=test, user=user, passed=True)
+            >>> test.add_attempt(user, 80.0)
             >>> vital.check_vital(user)
             >>> assert VITAL_Result.objects.filter(vital=vital, user=user, passed=True).exists()
         """
-        # external imports
-        from minerva.models import Test_Score
-
         # Enrol the user in the module
         sample_module.students.add(sample_user)
 
@@ -403,11 +401,7 @@ class TestVITALAdminActions:
         VITAL_Test_Map.objects.create(test=sample_test, vital=sample_vital, sufficient=True, condition="pass")
 
         # Create a passing test score for the student
-        Test_Score.objects.get_or_create(
-            test=sample_test,
-            user=sample_user,
-            defaults={"score": 80.0, "passed": True},
-        )
+        sample_test.add_attempt(sample_user, 80.0)
 
         sample_vital.check_vital(sample_user)
 
@@ -449,22 +443,15 @@ class TestVITALAdminActions:
 
         Examples:
             >>> mapping = VITAL_Test_Map.objects.create(test=test, vital=vital, sufficient=True, condition="attempt")
-            >>> Test_Score.objects.create(test=test, user=user, passed=False)
+            >>> test.add_attempt(user, 20.0)
             >>> vital.check_vital(user)
             >>> assert VITAL_Result.objects.filter(vital=vital, user=user, passed=True).exists()
         """
-        # external imports
-        from minerva.models import Test_Score
-
         sample_module.students.add(sample_user)
         VITAL_Test_Map.objects.create(test=sample_test, vital=sample_vital, sufficient=True, condition="attempt")
 
         # Student attempted but did NOT pass
-        Test_Score.objects.get_or_create(
-            test=sample_test,
-            user=sample_user,
-            defaults={"score": 20.0, "passed": False},
-        )
+        sample_test.add_attempt(sample_user, 20.0)
 
         sample_vital.check_vital(sample_user)
 
@@ -484,24 +471,17 @@ class TestVITALAdminActions:
 
         Examples:
             >>> mapping = VITAL_Test_Map.objects.create(test=test, vital=vital, necessary=True, condition="pass")
-            >>> Test_Score.objects.create(test=test, user=user, passed=False)  # attempted, not passed
+            >>> test.add_attempt(user, 20.0)
             >>> vital.check_vital(user)
             >>> assert not VITAL_Result.objects.filter(vital=vital, user=user, passed=True).exists()
         """
-        # external imports
-        from minerva.models import Test_Score
-
         sample_module.students.add(sample_user)
         VITAL_Test_Map.objects.create(
             test=sample_test, vital=sample_vital, necessary=True, sufficient=False, condition="pass"
         )
 
         # Student attempted but did NOT pass the necessary test
-        Test_Score.objects.get_or_create(
-            test=sample_test,
-            user=sample_user,
-            defaults={"score": 20.0, "passed": False},
-        )
+        sample_test.add_attempt(sample_user, 20.0)
 
         sample_vital.check_vital(sample_user)
 
@@ -533,7 +513,7 @@ class TestVITALAdminActions:
         from django.utils import timezone as tz
 
         # external imports
-        from minerva.models import Test, Test_Score
+        from minerva.models import Test
 
         sample_module.students.add(sample_user)
 
@@ -559,8 +539,8 @@ class TestVITALAdminActions:
         )
 
         # Student passes both tests
-        Test_Score.objects.get_or_create(test=sample_test, user=sample_user, defaults={"score": 80.0, "passed": True})
-        Test_Score.objects.get_or_create(test=test2, user=sample_user, defaults={"score": 80.0, "passed": True})
+        sample_test.add_attempt(sample_user, 80.0)
+        test2.add_attempt(sample_user, 80.0)
 
         sample_vital.check_vital(sample_user)
 
@@ -592,7 +572,7 @@ class TestVITALAdminActions:
         from django.utils import timezone as tz
 
         # external imports
-        from minerva.models import Test, Test_Score
+        from minerva.models import Test
 
         sample_module.students.add(sample_user)
 
@@ -618,7 +598,7 @@ class TestVITALAdminActions:
         )
 
         # Student passes only the first test
-        Test_Score.objects.get_or_create(test=sample_test, user=sample_user, defaults={"score": 80.0, "passed": True})
+        sample_test.add_attempt(sample_user, 80.0)
 
         sample_vital.check_vital(sample_user)
 
@@ -644,7 +624,7 @@ class TestVITALAdminActions:
         from django.utils import timezone as tz
 
         # external imports
-        from minerva.models import Test, Test_Score
+        from minerva.models import Test
 
         sample_module.students.add(sample_user)
 
@@ -672,9 +652,7 @@ class TestVITALAdminActions:
         )
 
         # Student passes the non-necessary test only — no result at all for the necessary test.
-        Test_Score.objects.get_or_create(
-            test=non_necessary_test, user=sample_user, defaults={"score": 80.0, "passed": True}
-        )
+        non_necessary_test.add_attempt(sample_user, 80.0)
 
         sample_vital.check_vital(sample_user)
 

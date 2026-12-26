@@ -167,7 +167,7 @@ class MeetingAttendanceResultsTests(TestCase):
 
         self.assertEqual(
             list(table.columns.names()),
-            ["student", "number", "programme", *(meeting.name for meeting in self.ordered_meetings)],
+            ["student", "number", "programme", "tutor", *(meeting.name for meeting in self.ordered_meetings)],
         )
 
     def test_tutor_only_sees_their_own_tutees(self):

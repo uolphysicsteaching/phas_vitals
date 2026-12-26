@@ -4,6 +4,7 @@
 # Django imports
 from django import template
 from django.utils.html import format_html, format_html_join
+from django.utils.safestring import mark_safe
 
 # external imports
 import numpy as np
@@ -115,26 +116,26 @@ def absence(student, semester, cohort, typ):
             score = student.lab_absence(cohort, semester)
         col = colour(score)
         tcol = comp_colour(score, formula="quad")
-        out = f"<span style='background: {col}; color: {tcol}; display:block; width:100%;'>{score:.1f}%</span>"
-    else:
-        out = "<td>&nbsp;</td>"
-    return format_html(out)
+        return format_html(
+            "<span style='background: {}; color: {}; display:block; width:100%;'>{}%</span>",
+            col,
+            tcol,
+            f"{score:.1f}",
+        )
+    return mark_safe("<td>&nbsp;</td>")
 
 
 @register.filter
 def score_display(score):
     """Build an entry for a score."""
-    score_imgs = [
-        {"src": "/static/admin/img/icon-yes.svg", "alt": "Authorised Absence"},
-        {"src": "/static/admin/img/icon-no.svg", "alt": "Unauthorised Absence"},
-        {"alt:": "/static/img/silver_start.svg", "alt": "Limited Engagement"},
-        {"alt:": "/static/img/gold_start.svg", "alt": "Good Engagement"},
-        {"alt:": "/static/img/gold_start.svg", "alt": "Outstanding Engagement"},
-    ]
     if score is None or score == "":
-        ret = " - "
-    else:
-        score = int(score) + 1
-        attrs = " ".join([f'{k}="{val}' for k, val in score_imgs[score].items()])
-        ret = f"<img {attrs} />"
-    return format_html(ret)
+        return " - "
+    score_imgs = [
+        ("/static/admin/img/icon-yes.svg", "Authorised Absence"),
+        ("/static/admin/img/icon-no.svg", "Unauthorised Absence"),
+        ("/static/img/bronze_star.svg", "Limited Engagement"),
+        ("/static/img/silver_star.svg", "Good Engagement"),
+        ("/static/img/gold_star.svg", "Outstanding Engagement"),
+    ]
+    src, alt = score_imgs[int(score) + 1]
+    return format_html('<img src="{}" alt="{}" />', src, alt)

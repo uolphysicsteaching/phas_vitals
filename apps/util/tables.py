@@ -22,8 +22,12 @@ class StudentColumn(Column):
 
     def render(self, value):
         """Render the cell values."""
-        ret = f'<div id="{value.number}" style="background-color: {value.activity_colour}">{value.display_name}</div>'
-        return format_html(ret)
+        return format_html(
+            '<div id="{}" style="background-color: {}">{}</div>',
+            value.number,
+            value.activity_colour,
+            value.display_name,
+        )
 
 
 class BaseTable(Table):

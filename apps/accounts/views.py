@@ -584,7 +584,7 @@ class CohortScoresOverview(IsStaffViewMixin, TemplateView):
         activity = {
             x[0]: x[1]
             for x in (
-                Account.objects.filter(number__in=data.index.values)
+                Account.objects.filter(number__in=data.index.tolist())
                 .order_by("number")
                 .values_list("number", "activity_score")
             )

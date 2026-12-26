@@ -515,7 +515,7 @@ class MeetingAttendanceViewTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.level = Year.objects.create(name="Level 1", status="UG", level=1)
-        cls.cohort = Cohort.objects.create(name="209900")
+        cls.cohort = Cohort.objects.create(name="202021")
         TermDate.objects.create(cohort=cls.cohort, week=1, start=date(2020, 9, 28))
         TermDate.objects.create(cohort=cls.cohort, week=14, start=date(2021, 1, 25))
         cls.tutor = Account.objects.create_user(username="view-tutor", number=991001, password="test", is_staff=True)
@@ -538,7 +538,7 @@ class MeetingAttendanceViewTests(TestCase):
         cls.tutorial = Tutorial.objects.create(code="VIEW-TEST", tutor=cls.tutor, cohort=cls.cohort)
         TutorialAssignment.objects.create(tutorial=cls.tutorial, student=cls.student)
         cls.module = Module.objects.create(
-            uuid="view-meeting-module", code="PHAS1000", name="View tutorials", year=cls.cohort
+            uuid="view-meeting-module", code="PHAS1000", name="View tutorials", year=cls.cohort, level=1
         )
         cls.status = StatusCode.objects.create(code="RE")
         ModuleEnrollment.objects.create(module=cls.module, student=cls.student, status=cls.status)

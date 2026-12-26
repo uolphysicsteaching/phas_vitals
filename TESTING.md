@@ -19,13 +19,13 @@ This will install Python, Django, pytest, and all required testing dependencies 
 
 ### Option 2: Using pip
 
-Install test dependencies using pip:
+In a Python 3.13 virtual environment, install the Django 5.2 test dependencies:
 
 ```bash
 pip install -r requirements/test.txt
 ```
 
-**Note**: The complete production environment requires additional packages that can be installed using the project's `environment.yaml` file with conda. The test requirements file provides the minimal dependencies needed to run the unit tests.
+On Linux, `python-magic` also needs the system `libmagic` library.
 
 ## Running Tests
 
@@ -64,7 +64,7 @@ pytest --cov=apps --cov-report=html
 - `phas_vitals/settings/test.py` - Django settings for testing (imports from common.py)
 - `environment-test.yaml` - Conda environment file for test dependencies
 - `requirements/test.txt` - Pip requirements for test dependencies
-- `apps/*/tests.py` - Test files for each app
+- `apps/` and `phas_vitals/settings/` - Application and settings tests
 
 ## Test Categories
 
@@ -92,18 +92,6 @@ Common fixtures are defined in `conftest.py`:
 - `sample_vital` - Creates a test VITAL instance
 
 ## Troubleshooting
-
-### Missing Dependencies
-
-If you encounter `ModuleNotFoundError`, you may need to install additional dependencies. The full production environment requires packages like:
-- django-baton
-- django-ajax-selects  
-- django-colorful
-- django-htmx
-- adminsortable2
-- and many others
-
-For complete compatibility, set up the full conda environment as described in the main README.rst.
 
 ### Database Issues
 

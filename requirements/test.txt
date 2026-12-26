@@ -1,30 +1,51 @@
-# Testing dependencies for pytest-based tests
-pytest>=7.0.0
-pytest-django>=4.5.0
-Django>=4.2,<5.0
+# Django 5.2 test environment
+Django>=5.2,<5.3
+pytest>=7
+pytest-django>=4.11
+pytest-cov
 
-# Core dependencies
-numpy>=1.20.0
-pandas>=1.3.0
-python-dateutil>=2.8.0
-pytz>=2021.1
-six>=1.16.0
-matplotlib>=3.5.0
-openpyxl>=3.0.0
-
-# Django third-party packages
-django-constance>=2.9.0
-django-sitetree>=1.15.0
-celery>=5.2.0
-celery-batches>=0.8.0
-whitenoise>=6.0.0
-jsondatetime>=1.0.0
-django-tinymce>=3.5.0
-nh3>=0.2.14
-django-import-export>=3.0.0
-django-autocomplete-light>=3.9.0
-azure-storage-blob>=12.0.0
-
-# Note: Some packages may require specific versions or additional setup
-# The complete environment can be set up using the project's environment.yaml file
-# For minimal testing, this file provides the essential dependencies
+azure-storage-blob>=12
+celery>=5.4,<6
+celery-batches>=0.8
+chardet
+cryptography
+dal-admin-filters
+django-admin-sortable2
+django-ajax-selects
+django-auth-adfs
+django-autocomplete-light
+django-baton
+django-bootstrap5
+django-celery-beat
+django-celery-results
+django-colorful
+django-constance
+django-cookie-law
+django-cors-headers
+django-email-obfuscator
+django-extensions
+django-extra-views
+django-filter
+django-formtools
+django-htmx
+django-htmx-views>=0.2
+django-import-export>=4.3
+django-mathfilters
+django-oauth-toolkit
+django-sitetree>=1.20
+django-smart-selects
+django-tables2>=3.0.1
+django-tinymce
+djangorestframework
+matplotlib
+nh3
+numpy
+openpyxl
+pandas
+python-dateutil
+python-magic
+pytz
+requests
+six
+tablib
+whitenoise

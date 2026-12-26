@@ -18,6 +18,7 @@ from django.db.models import OuterRef, Q, Subquery
 from django.forms import ValidationError
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils.html import format_html
+from django.utils.safestring import mark_safe
 from django.views.generic import DetailView, FormView
 
 # external imports
@@ -368,7 +369,7 @@ class StreamingImportTestsHistoryView(ImportTestHistoryView):
         # History exports identify tests by gradebook column name. Fetch all
         # mappings once; priority ordering gives deterministic handling of aliases.
         columns = (
-            GradebookColumn.objects.filter(module=module, test__isnull=False, name__in=data["Column"].unique())
+            GradebookColumn.objects.filter(module=module, test__isnull=False, name__in=data["Column"].unique().tolist())
             .select_related("test")
             .order_by("-priority")
         )
@@ -472,16 +473,13 @@ class TestResultColumn(Column):
         """Render the cell values."""
         match value:
             case False:
-                ret = '<div class="badge rounded-pil bg-secondary">&nbsp;</div>'
+                return mark_safe('<div class="badge rounded-pil bg-secondary">&nbsp;</div>')
             case Test_Score():
-                if self.mode == "score":
-                    ret = self.format_score(value)
-                elif self.mode == "attempts":
-                    ret = self.format_attempts(value)
+                if self.mode == "attempts":
+                    return self.format_attempts(value)
+                return self.format_score(value)
             case _:
-                ret = f'<div class="badge rounded-pil bg-secondary">{value}</div>'
-
-        return format_html(ret)
+                return format_html('<div class="badge rounded-pil bg-secondary">{}</div>', value)
 
     def format_score(self, test_score):
         """Format the html for a score."""
@@ -494,13 +492,14 @@ class TestResultColumn(Column):
                 break
         else:
             bg_color = "white"
-        if passed:
-            if score is None:
-                return f'<div class="badge rounded-pil" style="background-color: {bg_color};">&nbsp;!&nbsp;</div>'
-            return f'<div class="badge rounded-pil" style="background-color: {bg_color};">{score:.1f}</div>'
-        if score is None or np.isnan(score):
-            return '<div class="badge rounded-pil" style="background-color: dimgrey;">&nbsp;!&nbsp;</div>'
-        return f'<div class="badge rounded-pil"  style="background-color: {bg_color};">{score:.1f}</div>'
+        if score is None or (not passed and np.isnan(score)):
+            return format_html(
+                '<div class="badge rounded-pil" style="background-color: {};">&nbsp;!&nbsp;</div>',
+                bg_color if passed else "dimgrey",
+            )
+        return format_html(
+            '<div class="badge rounded-pil" style="background-color: {};">{}</div>', bg_color, f"{score:.1f}"
+        )
 
     def format_attempts(self, test_score):
         """Format some html for counting attempts at passing."""
@@ -512,8 +511,11 @@ class TestResultColumn(Column):
                 break
         else:
             bg_color = "white"
-        return (
-            f'<div class="badge rounded-pil {bi_class}" style="background-color: {bg_color};">&nbsp;{attempted}</div>'
+        return format_html(
+            '<div class="badge rounded-pil {}" style="background-color: {};">&nbsp;{}</div>',
+            bi_class,
+            bg_color,
+            attempted,
         )
 
 

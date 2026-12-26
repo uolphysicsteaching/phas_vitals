@@ -1,7 +1,10 @@
 """Tests for the minerva app models and utilities."""
 
 # Python imports
+import json as stdlib_json
 import logging
+from datetime import datetime
+from unittest.mock import Mock
 
 # Django imports
 from django.core.exceptions import ValidationError
@@ -13,7 +16,9 @@ import pandas as pd
 import pytest
 
 # app imports
+from . import json as minerva_json
 from .models import (
+    GradebookColumn,
     Module,
     Test as GradebookTest,
     Test_Attempt,
@@ -23,6 +28,23 @@ from .models import (
 )
 from .tasks import import_gradebook, rebuild_one_test
 from .views import StreamingImportTestsHistoryView
+
+
+def test_minerva_blob_date_decoding_is_local(monkeypatch):
+    timestamp = "2026-12-04T09:30:00+02:00"
+    row = {"name": "Gradebook row", "attempts": [{"created": timestamp}]}
+    raw = stdlib_json.dumps({"results": [row]}).encode()
+    container = Mock()
+    container.download_blob.return_value.read.return_value = raw
+    monkeypatch.setattr(minerva_json, "get_container_client", lambda: container)
+    monkeypatch.setattr(minerva_json, "get_blob_list", lambda: {"grades.json": Mock()})
+
+    assert minerva_json.get_blob_by_name("grades.json", smart_dates=False) == [row]
+    assert minerva_json.get_blob_by_name("grades.json") == [
+        {"name": "Gradebook row", "attempts": [{"created": datetime(2026, 12, 4, 9, 30)}]}
+    ]
+    assert minerva_json.get_blob_by_name("grades.json", raw=True) == raw
+    assert stdlib_json.loads(stdlib_json.dumps(row)) == row
 
 
 @pytest.mark.unit
@@ -130,23 +152,28 @@ class TestHistoryImport:
 
     def test_bulk_import_recalculates_each_score(self, sample_user, sample_test):
         """All attempts are written before the parent score is recalculated."""
+        for column_name in ("Original column", "Renamed column"):
+            GradebookColumn.objects.create(
+                module=sample_test.module, test=sample_test, gradebook_id=column_name, name=column_name
+            )
         frame = pd.DataFrame(
             [
                 {
                     "Date": "2026-01-01 10:00",
                     "Attempt Activity": "2026-01-01 09:00",
                     "Username": sample_user.username,
-                    "Column": sample_test.name,
+                    "Column": "Original column",
                     "Value": 40.0,
                 },
                 {
                     "Date": "2026-01-02 10:00",
                     "Attempt Activity": "2026-01-02 09:00",
                     "Username": sample_user.username,
-                    "Column": sample_test.name,
+                    "Column": "Renamed column",
                     "Value": 70.0,
                 },
-            ]
+            ],
+            dtype=object,
         )
 
         result = StreamingImportTestsHistoryView._process_dataframe(frame, sample_test.module)

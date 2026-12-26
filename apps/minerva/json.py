@@ -5,7 +5,7 @@
 import logging
 import os
 import time
-from json import loads as dumb_loads
+from json import loads
 
 # Django imports
 from django.conf import settings
@@ -13,7 +13,7 @@ from django.conf import settings
 # external imports
 # MS Azure imports
 from azure.storage.blob import BlobServiceClient
-from jsondatetime import loads as smart_loads
+from dateutil.parser import parse
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +93,22 @@ def get_blob_list(container_client=None):
     return ret
 
 
+def _parse_blob_dates(record):
+    """Decode date strings in Minerva JSON objects using the export's wall time."""
+    for key, value in record.items():
+        if isinstance(value, str):
+            try:
+                record[key] = parse(value, ignoretz=True)
+            except (ValueError, OverflowError):
+                continue
+    return record
+
+
 def get_blob_by_name(name, smart_dates=True, raw=False):
     """Read a blob name and convert it to a json data structure."""
     container_client = get_container_client()
     blobs = get_blob_list()
-    loads = smart_loads if smart_dates else dumb_loads
+    object_hook = _parse_blob_dates if smart_dates else None
     return_data = []
     if name in blobs:
         blob = blobs[name]
@@ -108,7 +119,7 @@ def get_blob_by_name(name, smart_dates=True, raw=False):
             for line in raw_data.split(b"\r\n"):
                 if line.strip() == b"" or line.strip().startswith(b"#"):  # blank lines and comments
                     continue
-                data = loads(line)
+                data = loads(line, object_hook=object_hook)
                 if "results" in data:
                     return_data.extend(data["results"])
                 else:

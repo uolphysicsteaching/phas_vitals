@@ -70,25 +70,17 @@ class VITALResultColumn(Column):
         """Render the individual VITAL value."""
         match value:
             case None:
-                ret = ""
-            case VITAL_Result():
-                if value.passed is None:
-                    ret = '<span class="badge bg-secondary">!</span>'
-                elif value.passed:
-                    ret = '<span class="badge bg-success">P</span>'
-                else:
-                    ret = '<span class="badge bg-danger">F</span>'
-            case {"passed": passed}:
+                return ""
+            case VITAL_Result(passed=passed) | {"passed": passed}:
                 if passed is None:
-                    ret = '<span class="badge bg-secondary">!</span>'
+                    colour, label = "secondary", "!"
                 elif passed:
-                    ret = '<span class="badge bg-success">P</span>'
+                    colour, label = "success", "P"
                 else:
-                    ret = '<span class="badge bg-danger">F</span>'
+                    colour, label = "danger", "F"
+                return format_html('<span class="badge bg-{}">{}</span>', colour, label)
             case _:
-                ret = str(value)
-
-        return format_html(ret)
+                return format_html("{}", value)
 
 
 class BaseShowvitalResults(SingleTableMixin, HTMXProcessMixin, FormView):

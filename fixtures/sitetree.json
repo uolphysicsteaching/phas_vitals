@@ -1,6 +1,6 @@
 [
 {
-  "model": "sitetree.tree",
+  "model": "util.groupedtree",
   "pk": 1,
   "fields": {
     "title": "Main Menu",
@@ -8,7 +8,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 1,
   "fields": {
     "title": "Test View",
@@ -32,7 +32,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 2,
   "fields": {
     "title": "VITALS View",
@@ -56,7 +56,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 3,
   "fields": {
     "title": "Login",
@@ -80,7 +80,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 4,
   "fields": {
     "title": "Logout",
@@ -104,7 +104,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 5,
   "fields": {
     "title": "Admin",
@@ -128,7 +128,7 @@
   }
 },
 {
-  "model": "sitetree.treeitem",
+  "model": "util.groupedtreeitem",
   "pk": 6,
   "fields": {
     "title": "Tools",

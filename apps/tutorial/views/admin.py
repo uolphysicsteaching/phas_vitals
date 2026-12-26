@@ -217,8 +217,9 @@ class AcademicIntegrityUpload(IsSuperuserViewMixin, FormView):
         self.report = self.report[
             self.report["Pass Date"].notna()
         ]  # Keep only those records where the student has passed
+        student_numbers = self.report["Student ID"].tolist()
         with transaction.atomic():
-            for student in TutorialAssignment.objects.filter(student__number__in=self.report["Student ID"]):
+            for student in TutorialAssignment.objects.filter(student__number__in=student_numbers):
                 student.integrity_test = True
                 student.save()
                 # mtype = MarkType.objects.get(code="AIT")

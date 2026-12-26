@@ -100,6 +100,10 @@ class ErrorView(TemplateView):
         context["config"] = config
         return context
 
+    def dispatch(self, request, *args, **kwargs):
+        """Render the original error for every request method."""
+        return self.get(request, *args, **kwargs)
+
     def get_template_names(self):
         """Return a default template name."""
         return f"errors/{self.error_code}View.html"

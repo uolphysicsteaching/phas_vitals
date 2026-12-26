@@ -244,6 +244,18 @@ Third-party App Settings
     Customise the sitetree navigation library to use the project's
     ``GroupedTree`` and ``GroupedTreeItem`` models from the ``util`` app.
 
+``MIGRATION_MODULES["sitetree"]``
+    Loads SiteTree migrations from ``phas_vitals.sitetree_migrations``. The
+    project retains the first three django-sitetree 1.20 migration names and
+    adds a migration for the custom tree foreign key. Review upstream
+    migrations when upgrading django-sitetree.
+
+    Before migrating a deployed database, check ``manage.py migrate --plan``
+    and check whether ``sitetree_treeitem`` contains old menu records. The new
+    migration stops if existing rows point to the built-in tree table. Review
+    those records and their intended custom trees in staging before retrying.
+    The bundled menu fixture now loads directly into the ``util`` tree models.
+
 ``SITETREE_CACHE_TIMEOUT``
     ``0`` – disables persistent sitetree caching so admin ordering changes are immediately visible.
 

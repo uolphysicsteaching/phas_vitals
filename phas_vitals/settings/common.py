@@ -552,6 +552,7 @@ CELERY_TASK_TRACK_STARTED = True
 
 # ### SITETREE Customisation ##############################
 
+MIGRATION_MODULES = {"sitetree": "phas_vitals.sitetree_migrations"}
 SITETREE_CLS = "util.tree.CustomSiteTree"
 SITETREE_MODEL_TREE = "util.GroupedTree"
 SITETREE_MODEL_TREE_ITEM = "util.GroupedTreeItem"

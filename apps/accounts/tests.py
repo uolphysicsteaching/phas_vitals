@@ -67,17 +67,13 @@ class TestCohort:
         assert int(cohort) == 202425
 
     def test_cohort_int_with_invalid_format(self):
-        """Test integer conversion with non-numeric name.
-
-        Examples:
-            >>> cohort = Cohort.objects.create(name="test")
-            >>> assert int(cohort) is None
-        """
+        """Python rejects integer conversion of a non-numeric cohort name."""
         # external imports
         from accounts.models import Cohort
 
         cohort = Cohort.objects.create(name="test")
-        assert int(cohort) is None
+        with pytest.raises(TypeError):
+            int(cohort)
 
     def test_cohort_current(self):
         """Test getting current cohort.

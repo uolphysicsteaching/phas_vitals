@@ -28,12 +28,12 @@ def test_qs_to_html(queryset):
     """Produce an html list from a queryset."""
     if queryset.count() == 0:
         return ""
-    ret = "<ul>\n"
-    for test in queryset.all():
-        ret += f"""<li><a class="vital_link" href="{test.url}">
-            {test.name} ({test.module.code})</a></li>\n"""
-    ret += "</ul>\n"
-    return format_html(ret)
+    items = format_html_join(
+        "",
+        '<li><a class="vital_link" href="{}">\n            {} ({})</a></li>\n',
+        ((test.url, test.name, test.module.code) for test in queryset.all()),
+    )
+    return format_html("<ul>\n{}</ul>\n", items)
 
 
 REQUIRED_FRACTION_TOLERANCE = 0.001
