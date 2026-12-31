@@ -22,12 +22,16 @@ def test_sitetree_migrations_use_the_project_graph():
         "0004_phas_vitals_treeitem_tree",
     }
     assert all(Path(MigrationWriter(migration).basedir) == project_path for migration in sitetree_migrations.values())
+    title_migration = sitetree_migrations["0003_alter_tree_title_alter_treeitem_title"]
+    assert type(title_migration).__module__.startswith("phas_vitals.sitetree_migrations.")
 
     apps = loader.project_state().apps
     grouped_tree = apps.get_model("util", "GroupedTree")
     grouped_tree_item = apps.get_model("util", "GroupedTreeItem")
     tree_item = apps.get_model("sitetree", "TreeItem")
 
+    assert apps.get_model("sitetree", "Tree")._meta.get_field("title").max_length == 256
+    assert tree_item._meta.get_field("title").max_length == 256
     assert tree_item._meta.get_field("tree").related_model is grouped_tree
     assert grouped_tree_item._meta.get_field("tree").related_model is grouped_tree
     assert grouped_tree._meta.get_field("title").max_length == 256

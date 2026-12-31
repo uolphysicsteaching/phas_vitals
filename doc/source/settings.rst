@@ -113,6 +113,8 @@ Authentication Configuration
     1. ``util.backend.LeedsAdfsBaseBackend`` – University of Leeds ADFS backend
     2. ``django.contrib.auth.backends.ModelBackend`` – standard Django backend
 
+    The Leeds ADFS backend is included in the VITALs checkout.
+
 ``AUTH_ADFS``
     ADFS / Azure AD configuration including claim mapping for ``first_name``,
     ``last_name``, and ``email``.
@@ -247,8 +249,10 @@ Third-party App Settings
 ``MIGRATION_MODULES["sitetree"]``
     Loads SiteTree migrations from ``phas_vitals.sitetree_migrations``. The
     project retains the first three django-sitetree 1.20 migration names and
-    adds a migration for the custom tree foreign key. Review upstream
-    migrations when upgrading django-sitetree.
+    adds a migration for the custom tree foreign key. The title-length migration
+    is defined locally so Django can load the graph even when the installed
+    package lacks that file. Use django-sitetree 1.20 or later for the matching
+    runtime title fields, and review upstream migrations when upgrading.
 
     Before migrating a deployed database, check ``manage.py migrate --plan``
     and check whether ``sitetree_treeitem`` contains old menu records. The new

@@ -1,3 +1,31 @@
-from importlib import import_module
+"""Preserve the SiteTree 1.20 title-field migration in the project graph."""
 
-Migration = import_module("sitetree.migrations.0003_alter_tree_title_alter_treeitem_title").Migration
+from django.db import migrations, models
+
+
+class Migration(migrations.Migration):
+    dependencies = [
+        ("sitetree", "0002_alter_treeitem_parent_alter_treeitem_tree"),
+    ]
+
+    operations = [
+        migrations.AlterField(
+            model_name="tree",
+            name="title",
+            field=models.CharField(
+                blank=True,
+                help_text="Site tree title for presentational purposes.",
+                max_length=256,
+                verbose_name="Title",
+            ),
+        ),
+        migrations.AlterField(
+            model_name="treeitem",
+            name="title",
+            field=models.CharField(
+                help_text="Site tree item title. Can contain template variables E.g.: {{ mytitle }}.",
+                max_length=256,
+                verbose_name="Title",
+            ),
+        ),
+    ]
