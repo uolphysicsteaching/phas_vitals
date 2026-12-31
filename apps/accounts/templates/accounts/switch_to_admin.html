@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}{{ block.super }}Switch to admin account{% endblock %}
+
+{% block content %}
+    <h1>Switch to admin account</h1>
+    <p>Continue as <strong>{{ admin_account.username }}</strong> for up to one hour.</p>
+    <form method="post" action="{% url 'core_login' %}">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next_url }}">
+        <button type="submit" class="btn btn-primary">Switch to admin account</button>
+        <a class="btn btn-link" href="/">Cancel</a>
+    </form>
+{% endblock %}

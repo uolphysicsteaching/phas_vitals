@@ -240,6 +240,23 @@ class ActiveStudents(UserManager):
         return super().get_queryset().exclude(is_staff=True).exclude(is_superuser=True).exclude(is_active=False)
 
 
+class ImpersonationLog(models.Model):
+    """Record which Entra account switched to a local admin account."""
+
+    actor = models.ForeignKey("Account", on_delete=models.SET_NULL, related_name="impersonations_started", null=True)
+    target = models.ForeignKey("Account", on_delete=models.SET_NULL, related_name="impersonations_received", null=True)
+    actor_username = models.CharField(max_length=150)
+    target_username = models.CharField(max_length=150)
+    started_at = models.DateTimeField(auto_now_add=True)
+    ended_at = models.DateTimeField(blank=True, null=True)
+
+    class Meta:
+        ordering = ("-started_at",)
+
+    def __str__(self):
+        return f"{self.actor_username} as {self.target_username} at {self.started_at}"
+
+
 class Account(AbstractUser):
     """Custom user class that has information about student registrations, programmes etc."""
 

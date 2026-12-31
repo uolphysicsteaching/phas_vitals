@@ -9,13 +9,13 @@ from pathlib import Path
 
 # Django imports
 from django.contrib import admin
-from django.contrib.auth import views as auth_views
 from django.urls import include, path
 
 # external imports
 from ajax_select import urls as ajax_select_urls
 
 # app imports
+from accounts.views import SwitchToAdminView
 from vitals.query_api import vital_status
 
 from .api import router
@@ -40,7 +40,7 @@ urlpatterns = [
     path("api/", include(router.urls)),
     path("api-auth/", include("rest_framework.urls")),
     path("baton/", include("baton.urls")),
-    path(r"isteach/", auth_views.LoginView.as_view(), name="core_login"),
+    path(r"isteach/", SwitchToAdminView.as_view(), name="core_login"),
     path(r"imigh/", HtmxLogoutView.as_view(next_page="/"), name="core_logout"),
     path("o/", include("oauth2_provider.urls", namespace="oauth2_provider")),
     path("oauth2/", include("django_auth_adfs.urls")),

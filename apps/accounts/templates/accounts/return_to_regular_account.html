@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}{{ block.super }}Return to regular account{% endblock %}
+{% block impersonation_banner %}{% endblock %}
+
+{% block content %}
+    <h1>Return to regular account</h1>
+    <p>End your admin session and continue as <strong>{{ actor_username }}</strong>.</p>
+    <form method="post" action="{% url 'accounts:return_to_regular_account' %}">
+        {% csrf_token %}
+        <button type="submit" class="btn btn-primary">Return to regular account</button>
+        <a class="btn btn-link" href="/">Cancel</a>
+    </form>
+{% endblock %}

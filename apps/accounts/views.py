@@ -2,21 +2,31 @@
 
 # Python imports
 from collections import namedtuple
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
 # Django imports
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, login, logout
+from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import PasswordChangeForm
-from django.contrib.auth.views import PasswordChangeView
-from django.core.exceptions import ObjectDoesNotExist
+from django.contrib.auth.views import PasswordChangeView, RedirectURLMixin, redirect_to_login
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.db import transaction
 from django.core.mail import EmailMessage
 from django.db.models import FloatField, Min, OuterRef, Q, Subquery
 from django.http import Http404, HttpResponse, HttpResponseRedirect
+from django.shortcuts import render
 from django.template import loader
 from django.urls import reverse_lazy
 from django.utils import timezone as tz
+from django.utils.crypto import constant_time_compare
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_http_methods
 from django.views.generic import FormView, TemplateView
 from django.views.generic.base import TemplateResponseMixin
 
@@ -42,6 +52,7 @@ from util.views import (
 )
 
 # app imports
+from .admin_pairing import admin_switch_actors, paired_admin_account
 from .forms import (
     AllStudentSelectForm,
     CohortFilterActivityScoresForm,
@@ -50,7 +61,7 @@ from .forms import (
     ToggleVITALForm,
     TutorSelectForm,
 )
-from .models import Account
+from .models import Account, ImpersonationLog
 
 TEMPLATE_PATH = settings.PROJECT_ROOT_PATH / "run" / "templates" / "Tutor_Report.xlsx"
 
@@ -77,6 +88,91 @@ def pie_chart(data, colours):
     data = svg_data(fig, base64=True)
     plt.close()
     return data
+
+
+ADFS_BACKEND = "util.backend.LeedsAdfsBaseBackend"
+IMPERSONATION_BACKEND = "django.contrib.auth.backends.ModelBackend"
+
+
+@method_decorator([never_cache, csrf_protect, login_required], name="dispatch")
+class SwitchToAdminView(RedirectURLMixin, TemplateView):
+    """Confirm and start an Entra user's session as their paired admin account."""
+
+    template_name = "accounts/switch_to_admin.html"
+
+    def dispatch(self, request, *args, **kwargs):
+        actor = request.user
+        if (
+            request.session.get(BACKEND_SESSION_KEY) != ADFS_BACKEND
+            or not admin_switch_actors().filter(pk=actor.pk).exists()
+        ):
+            raise PermissionDenied
+
+        self.target = paired_admin_account(actor, Account.objects.all())
+        if self.target is None:
+            raise PermissionDenied
+        return super().dispatch(request, *args, **kwargs)
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(admin_account=self.target, next_url=self.get_redirect_url(), **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        actor = request.user
+        actor_auth_hash = request.session[HASH_SESSION_KEY]
+        with transaction.atomic():
+            audit = ImpersonationLog.objects.create(
+                actor=actor,
+                target=self.target,
+                actor_username=actor.username,
+                target_username=self.target.username,
+            )
+            login(request, self.target, backend=IMPERSONATION_BACKEND)
+            request.session["impersonation_actor_auth_hash"] = actor_auth_hash
+            request.session["impersonation_log_id"] = audit.pk
+            request.session["impersonation_actor_username"] = audit.actor_username
+            request.session.set_expiry(tz.now() + timedelta(hours=1))
+        return HttpResponseRedirect(self.get_redirect_url() or settings.LOGIN_REDIRECT_URL)
+
+
+@require_http_methods(["GET", "HEAD", "POST"])
+@never_cache
+@csrf_protect
+def return_to_regular_account(request):
+    """Confirm and restore the Entra account that started the admin session."""
+    audit_id = request.session.get("impersonation_log_id")
+    if (
+        not audit_id
+        or not request.user.is_authenticated
+        or request.session.get(BACKEND_SESSION_KEY) != IMPERSONATION_BACKEND
+    ):
+        raise PermissionDenied
+
+    audits = ImpersonationLog.objects.filter(pk=audit_id, target_id=request.user.pk, ended_at__isnull=True)
+    if request.method != "POST":
+        audit = audits.first()
+        if audit is None:
+            raise PermissionDenied
+        return render(request, "accounts/return_to_regular_account.html", {"actor_username": audit.actor_username})
+
+    with transaction.atomic():
+        audit = audits.select_for_update().first()
+        if audit is None:
+            raise PermissionDenied
+
+        actor = audit.actor
+        original_auth_hash = request.session.get("impersonation_actor_auth_hash", "")
+        logout(request)
+        if (
+            actor is None
+            or not actor.is_active
+            or actor.is_superuser
+            or actor.username != audit.actor_username
+            or not constant_time_compare(original_auth_hash, actor.get_session_auth_hash())
+        ):
+            return redirect_to_login(settings.LOGIN_REDIRECT_URL)
+
+        login(request, actor, backend=ADFS_BACKEND)
+    return HttpResponseRedirect(settings.LOGIN_REDIRECT_URL)
 
 
 class ChangePasswordView(PasswordChangeView):

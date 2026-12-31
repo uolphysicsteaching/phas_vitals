@@ -3,12 +3,21 @@
 
 # Django imports
 from django.contrib.auth.models import Permission
+from django.contrib.auth.signals import user_logged_out
 from django.contrib.contenttypes.models import ContentType
 from django.db.models.signals import post_migrate
 from django.dispatch import receiver
+from django.utils import timezone
 
 # app imports
-from .models import Account
+from .models import Account, ImpersonationLog
+
+
+@receiver(user_logged_out)
+def close_impersonation_log(sender, request, **kwargs):
+    """Record when the user explicitly signs out of the admin session."""
+    if request is not None and (audit_id := request.session.get("impersonation_log_id")):
+        ImpersonationLog.objects.filter(pk=audit_id, ended_at__isnull=True).update(ended_at=timezone.now())
 
 
 @receiver(post_migrate)

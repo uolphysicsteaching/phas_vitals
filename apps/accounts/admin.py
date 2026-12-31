@@ -8,6 +8,7 @@ from io import StringIO
 from django.apps import apps
 from django.contrib import messages
 from django.contrib.admin import (
+    ModelAdmin,
     RelatedOnlyFieldListFilter,
     SimpleListFilter,
     action,
@@ -30,6 +31,7 @@ from .models import (
     Account,
     AccountGroup,
     Cohort,
+    ImpersonationLog,
     Programme,
     School,
     Section,
@@ -286,6 +288,27 @@ try:
     site.unregister(Account)
 except sites.NotRegistered:
     pass
+
+
+@register(ImpersonationLog)
+class ImpersonationLogAdmin(ModelAdmin):
+    """Read-only audit history for superusers."""
+
+    list_display = ("actor_username", "target_username", "started_at", "ended_at")
+    search_fields = ("actor_username", "target_username")
+    readonly_fields = list_display
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @register(Account)

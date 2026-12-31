@@ -1,0 +1,14 @@
+{% extends "admin/base_site.html" %}
+
+{% block messages %}
+    {{ block.super }}
+    {% if request.session.impersonation_log_id %}
+        <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <span>Admin session as <strong>{{ user.username }}</strong> (signed in as {{ request.session.impersonation_actor_username }}).</span>
+            <form method="post" action="{% url 'accounts:return_to_regular_account' %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-dark btn-sm">Return to regular account</button>
+            </form>
+        </div>
+    {% endif %}
+{% endblock %}

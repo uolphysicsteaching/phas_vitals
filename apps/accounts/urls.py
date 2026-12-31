@@ -10,6 +10,7 @@ from . import views
 app_name = basename(dirname(__file__))
 
 urlpatterns = [
+    path("return-to-regular-account/", views.return_to_regular_account, name="return_to_regular_account"),
     path("tutor_email/", views.TutorGroupEmailsView.as_view(), name="tutor_send_email"),
     path(
         "detail/<int:number>/",

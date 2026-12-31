@@ -90,6 +90,23 @@
               style="display:none;">
         </form>
         <main class="container-lg">
+            {% block impersonation_banner %}
+                {% if request.session.impersonation_log_id %}
+                    <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2">
+                        <span>Admin session as <strong>{{ user.username }}</strong> (signed in as {{ request.session.impersonation_actor_username }}).</span>
+                        <div class="d-flex flex-wrap gap-2">
+                            <form method="post" action="{% url 'accounts:return_to_regular_account' %}">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-dark btn-sm">Return to regular account</button>
+                            </form>
+                            <form method="post" action="{% url 'core_logout' %}">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-outline-dark btn-sm">Sign out</button>
+                            </form>
+                        </div>
+                    </div>
+                {% endif %}
+            {% endblock impersonation_banner %}
             {% if config.SHOWCASE_MODE %}
                 <div class="alert alert-danger"><p>The site is currently being showcased. All student identification has been changed.
                     As a result student names and numbers are not real!</p></div>
